@@ -706,9 +706,20 @@ struct JobDetailView: View {
                         timeLeftChip(row)
                     }
                     extendMenu(row)
+                    if let feedback = model.extendFeedback, feedback.jobId == row.id {
+                        HStack(spacing: 3) {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 8, weight: .bold))
+                            Text("+\(feedback.hours) h")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(Vibe.green)
+                        .transition(.scale(scale: 0.4, anchor: .leading).combined(with: .opacity))
+                    }
                     Spacer(minLength: 8)
                     openLink(row)
                 }
+                .animation(.spring(response: 0.35, dampingFraction: 0.6), value: model.extendFeedback)
                 Text(detailLine(row))
                     .font(.system(size: 10.5))
                     .foregroundStyle(Color.primary.opacity(0.62))

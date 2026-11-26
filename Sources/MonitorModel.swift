@@ -985,6 +985,16 @@ final class MonitorModel: ObservableObject {
     /// at a time — the spinner doubles as the guard).
     @Published var extendingJobId: String?
 
+    struct ExtendFeedback: Equatable {
+        let jobId: String
+        let hours: Int
+    }
+
+    /// Transient success feedback for "+ time": a green ✓ chip in the detail
+    /// header, held ~2 s so the user sees the extension took effect even
+    /// before the refreshed expiry text lands. Cleared by the model itself.
+    @Published var extendFeedback: ExtendFeedback?
+
     /// Extends a job's allocation via `jobs.extend` — the same call the web
     /// client's +1/+8/+24 buttons and `ucloud job extend` make. Refreshes
     /// right afterwards so the new expiry shows without waiting for the
@@ -1001,6 +1011,19 @@ final class MonitorModel: ObservableObject {
             try await client.extendJob(
                 base: base, token: token, jobId: row.id, hours: hours, project: row.projectId)
             mlog("extend: \(row.id) +\(hours)h")
+            // Success marker: the green ✓ chip in the detail header. Held
+            // ~2 s; a newer feedback replaces it instead of being cleared
+            // early by this one's timer.
+            extendFeedback = ExtendFeedback(jobId: row.id, hours: hours)
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard let self else { return }
+                await MainActor.run {
+                    if self.extendFeedback == ExtendFeedback(jobId: row.id, hours: hours) {
+                        self.extendFeedback = nil
+                    }
+                }
+            }
             refreshNow()
         } catch {
             mlog("extend: failed for \(row.id): \(error)")

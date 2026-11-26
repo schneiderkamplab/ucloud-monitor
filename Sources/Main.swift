@@ -85,6 +85,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 NSApp.activate(ignoringOtherApps: true)
             }
         }
+        if ProcessInfo.processInfo.arguments.contains("--debug-extend-feedback") {
+            // QA: play the "+ time" success ✓ on the featured job without
+            // touching the API (pairs with --debug-popover).
+            DispatchQueue.main.asyncAfter(deadline: .now() + 9) { [weak self] in
+                guard let self else { return }
+                let jobId = self.model.featuredJobId ?? self.model.jobs.first?.id ?? ""
+                self.model.extendFeedback = .init(jobId: jobId, hours: 8)
+            }
+        }
     }
 
     @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
