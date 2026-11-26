@@ -223,6 +223,35 @@ final class ApiClient {
         _ = try httpStatus(response, data: data)
     }
 
+    /// `POST /api/jobs/extend` — the wire format of the CLI's `JobsExtend`
+    /// and the web client's +1/+8/+24 buttons: a bare bulk of
+    /// `{jobId, requestedTime}` items, the time as `{hours, minutes, seconds}`.
+    func extendJob(base: String, token: String, jobId: String, hours: Int, project: String?) async throws {
+        var request = URLRequest(url: URL(string: base + "/api/jobs/extend")!)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if let project = project {
+            request.setValue(project, forHTTPHeaderField: "Project")
+        }
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        struct Bulk: Codable { let items: [Item] }
+        struct Item: Codable {
+            let jobId: String
+            let requestedTime: RequestedTime
+        }
+        struct RequestedTime: Codable {
+            let hours: Int
+            let minutes: Int
+            let seconds: Int
+        }
+        request.httpBody = try JSONEncoder().encode(
+            Bulk(items: [Item(jobId: jobId,
+                              requestedTime: RequestedTime(hours: hours, minutes: 0, seconds: 0))]))
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        _ = try httpStatus(response, data: data)
+    }
+
     private func httpStatus(_ response: URLResponse, data: Data) throws -> HTTPURLResponse {
         guard let http = response as? HTTPURLResponse else {
             throw UCloudApiError(status: 0, message: "Unexpected response")

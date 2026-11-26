@@ -980,6 +980,36 @@ final class MonitorModel: ObservableObject {
             WebOpener.open(url)
         }
     }
+
+    /// In-flight marker for the detail pane's "+ time" menu (one extension
+    /// at a time — the spinner doubles as the guard).
+    @Published var extendingJobId: String?
+
+    /// Extends a job's allocation via `jobs.extend` — the same call the web
+    /// client's +1/+8/+24 buttons and `ucloud job extend` make. Refreshes
+    /// right afterwards so the new expiry shows without waiting for the
+    /// next poll; failures surface as a notification carrying the
+    /// provider's reason (quota, provider limits…).
+    func extendJob(_ row: JobRow, hours: Int) async {
+        guard extendingJobId == nil, !needsRelogin else { return }
+        guard let config = ConfigStore.load(), let base = config.baseURL,
+              let refreshToken = config.refreshToken, !refreshToken.isEmpty else { return }
+        extendingJobId = row.id
+        defer { extendingJobId = nil }
+        do {
+            let token = try await client.currentToken(base: base, refreshToken: refreshToken)
+            try await client.extendJob(
+                base: base, token: token, jobId: row.id, hours: hours, project: row.projectId)
+            mlog("extend: \(row.id) +\(hours)h")
+            refreshNow()
+        } catch {
+            mlog("extend: failed for \(row.id): \(error)")
+            Notifier.post(
+                identifier: "ucloud-extend-\(row.id)",
+                title: "Could not extend \(row.title)",
+                body: "Adding \(hours) h failed — \(error.localizedDescription)")
+        }
+    }
 }
 
 /// Opens UCloud links in Chrome/Chromium when installed — the UCloud web app

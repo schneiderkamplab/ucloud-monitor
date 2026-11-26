@@ -49,6 +49,7 @@ enum Vibe {
     static let pink = Color(red: 0.94, green: 0.42, blue: 0.70)
     static let orange = Color(red: 0.96, green: 0.55, blue: 0.22)
     static let green = Color(red: 0.16, green: 0.75, blue: 0.55)
+    static let red = Color(red: 0.96, green: 0.30, blue: 0.30)
 
     static func accent(forTab tab: String) -> Color {
         let lower = tab.lowercased()
@@ -519,7 +520,7 @@ struct ListRowView: View {
     var body: some View {
         HStack(spacing: 8) {
             Circle()
-                .fill(Vibe.accent(forState: row.state))
+                .fill(isJobExpired(row.job.status?.expiresAt) ? Vibe.red : Vibe.accent(forState: row.state))
                 .frame(width: 7, height: 7)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
@@ -540,8 +541,10 @@ struct ListRowView: View {
                     .truncationMode(.tail)
             }
             Spacer(minLength: 2)
-            if let left = formatTimeLeft(row.job.status?.expiresAt) {
-                Text(left)
+            // Expired rows say it once, in the subtitle — a second
+            // "expired" here would just be noise.
+            if let expiresAt = row.job.status?.expiresAt, expiresAt > 0, !isJobExpired(expiresAt) {
+                Text(formatTimeLeft(expiresAt) ?? "")
                     .font(.system(size: 9))
                     .foregroundStyle(Color.primary.opacity(0.62))
                     .lineLimit(1)
@@ -572,7 +575,11 @@ struct ListRowView: View {
         if let project = row.projectTitle {
             parts.append(project)
         }
-        parts.append(row.state.replacingOccurrences(of: "_", with: " ").lowercased())
+        if isJobExpired(row.job.status?.expiresAt) {
+            parts.append("expired")
+        } else {
+            parts.append(row.state.replacingOccurrences(of: "_", with: " ").lowercased())
+        }
         return parts.joined(separator: " · ")
     }
 }
@@ -638,6 +645,40 @@ struct JobDetailView: View {
         .buttonStyle(.borderless)
     }
 
+    /// "+ time" menu — extends the job's allocation via `jobs.extend`, the
+    /// same RPC the web client's +1/+8/+24 buttons and `ucloud job extend`
+    /// use. Offered whenever a job has an expiry at all — an expired job is
+    /// exactly the one worth rescuing.
+    @ViewBuilder
+    private func extendMenu(_ row: JobRow) -> some View {
+        if let expiresAt = row.job.status?.expiresAt, expiresAt > 0 {
+            Menu {
+                ForEach([1, 8, 24], id: \.self) { hours in
+                    Button(hours == 1 ? "+1 hour" : "+\(hours) hours") {
+                        Task { await model.extendJob(row, hours: hours) }
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    if model.extendingJobId == row.id {
+                        ProgressView()
+                            .controlSize(.mini)
+                    } else {
+                        Image(systemName: "plus")
+                            .font(.system(size: 7.5, weight: .semibold))
+                        Text("time")
+                            .font(.system(size: 10, weight: .medium))
+                    }
+                }
+                .foregroundStyle(Vibe.blue)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Extend this job's allocation (spends project quota)")
+        }
+    }
+
     private func titleBlock(_ row: JobRow) -> some View {
         // Two groups with air between: the title row + detail line stay
         // tight, and the SSH chip sits on its own line below.
@@ -652,10 +693,19 @@ struct JobDetailView: View {
                     .truncationMode(.tail)
                     .help(row.title)
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(row.state.replacingOccurrences(of: "_", with: " ").lowercased())
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(Vibe.accent(forState: row.state))
-                    timeLeftChip(row)
+                    if isJobExpired(row.job.status?.expiresAt) {
+                        // Expired-but-still-listed: lead with the fact, not
+                        // the stale green state.
+                        Text("expired")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(Vibe.red)
+                    } else {
+                        Text(row.state.replacingOccurrences(of: "_", with: " ").lowercased())
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(Vibe.accent(forState: row.state))
+                        timeLeftChip(row)
+                    }
+                    extendMenu(row)
                     Spacer(minLength: 8)
                     openLink(row)
                 }
@@ -714,7 +764,7 @@ struct JobDetailView: View {
             } else {
                 Text("expired")
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(Vibe.red)
             }
         }
     }

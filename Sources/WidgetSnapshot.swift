@@ -181,6 +181,14 @@ func timeLeft(_ expiresAt: Double?) -> String? {
     return String(format: "%dm", max(0, minutes))
 }
 
+/// A job whose expiry has passed while the backend still lists it as
+/// RUNNING (the provider hasn't reaped it yet). Presented as a red
+/// "expired" everywhere instead of a green running state.
+func isJobExpired(_ expiresAt: Double?) -> Bool {
+    guard let expiresAt = expiresAt, expiresAt > 0 else { return false }
+    return expiresAt - Date().timeIntervalSince1970 * 1000 <= 0
+}
+
 func memoryPair(_ job: WidgetJobSnapshot) -> String? {
     guard let used = job.vramUsed, let total = job.vramTotal, total > 0 else { return nil }
     let gib = 1_073_741_824.0

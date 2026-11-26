@@ -47,6 +47,12 @@ production cloud.sdu.dk — it returns 404). The data streams over the
 - **Guided first-run sign-in** through a bundled UCloud CLI build
   (`connect --web`). The app stores no credentials of its own — it reads the
   CLI's `~/.config/ucloud/config.yaml` on every poll.
+- **"+ time" extension** in the job detail: add 1 / 8 / 24 hours to a job's
+  allocation via `jobs.extend` — the same call the web client's +1/+8/+24
+  buttons and `ucloud job extend` make. Offered for every job that has an
+  expiry; failures surface as native notifications with the provider's reason.
+- **Expired-but-still-listed jobs** show a red **expired** state instead of
+  a green "running", in the popover and the widget alike.
 
 ## How the widget gets its data
 

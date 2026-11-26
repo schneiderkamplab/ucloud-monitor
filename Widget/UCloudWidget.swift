@@ -115,7 +115,7 @@ struct SmallWidgetView: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(stateColor(job.state))
+                        .fill(isJobExpired(job.expiresAt) ? Color.red : stateColor(job.state))
                         .frame(width: 6, height: 6)
                     Text(job.title)
                         .font(.system(size: 11.5, weight: .semibold))
@@ -124,8 +124,8 @@ struct SmallWidgetView: View {
                     Spacer(minLength: 2)
                     if let left = timeLeft(job.expiresAt) {
                         Text(left)
-                            .font(.system(size: 8.5))
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 8.5, weight: isJobExpired(job.expiresAt) ? .semibold : .regular))
+                            .foregroundStyle(isJobExpired(job.expiresAt) ? Color.red : Color.secondary)
                             .lineLimit(1)
                     }
                 }
@@ -589,7 +589,7 @@ struct LargeWidgetView: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(stateColor(job.state))
+                        .fill(isJobExpired(job.expiresAt) ? Color.red : stateColor(job.state))
                         .frame(width: 7, height: 7)
                     Text(job.title)
                         .font(.system(size: 14, weight: .semibold))
@@ -599,8 +599,8 @@ struct LargeWidgetView: View {
                     FilterChip(label: snapshot.filterLabel)
                     if let left = timeLeft(job.expiresAt) {
                         Text(left)
-                            .font(.system(size: 9))
-                            .foregroundStyle(Color.primary.opacity(0.62))
+                            .font(.system(size: 9, weight: isJobExpired(job.expiresAt) ? .semibold : .regular))
+                            .foregroundStyle(isJobExpired(job.expiresAt) ? Color.red : Color.primary.opacity(0.62))
                             .lineLimit(1)
                     }
                 }
