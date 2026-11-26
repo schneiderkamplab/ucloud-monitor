@@ -1,0 +1,1006 @@
+import AppKit
+import Combine
+import Foundation
+import SwiftUI
+import WidgetKit
+
+/// Lightweight stderr logging — visible when the binary is launched directly
+/// from a terminal; silent (and harmless) when launched via `open`.
+func mlog(_ text: String) {
+    FileHandle.standardError.write(Data((text + "\n").utf8))
+}
+
+/// User filter for the job list.
+enum UserFilter: Equatable {
+    case all
+    case onlyMe
+    case user(String)
+}
+
+/// One row in the dashboard: a job plus the latest utilization sample.
+struct JobRow: Identifiable {
+    let job: Job
+    var utilization: Utilization?
+    var utilizationUnsupported: Bool
+    var projectTitle: String?
+    var projectId: String?
+    var isMine: Bool
+
+    /// The ready-to-copy SSH command from the job's status messages, e.g.
+    /// `ssh ucloud@ssh.cloud.sdu.dk -p 6948` — nil when the job has none.
+    var sshCommand: String?
+
+    /// The SSH endpoint is announced as a plain status message, the same
+    /// source the web interface parses:
+    ///   `SSH: Connected! Available at: ssh ucloud@host -p 1234`
+    ///   `SSH Access: ssh ucloud@host -p 1234`   (legacy AAU provider)
+    /// The newest announcement wins.
+    private static func parseSshCommand(_ job: Job) -> String? {
+        guard let updates = job.updates else { return nil }
+        var command: String?
+        for update in updates {
+            guard let message = update.status else { continue }
+            for line in message.split(separator: "\n") {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("SSH: Connected! Available at:") {
+                    let rest = trimmed.dropFirst("SSH: Connected! Available at:".count)
+                        .trimmingCharacters(in: .whitespaces)
+                    if !rest.isEmpty { command = rest }
+                } else if trimmed.hasPrefix("SSH Access: ") {
+                    let rest = String(trimmed.dropFirst("SSH Access: ".count))
+                        .trimmingCharacters(in: .whitespaces)
+                    if !rest.isEmpty { command = rest }
+                }
+            }
+        }
+        return command
+    }
+
+    init(job: Job, utilization: Utilization?, utilizationUnsupported: Bool, projectTitle: String?, isMine: Bool) {
+        self.job = job
+        self.utilization = utilization
+        self.utilizationUnsupported = utilizationUnsupported
+        self.projectTitle = projectTitle
+        self.projectId = job.owner?.project
+        self.isMine = isMine
+        self.sshCommand = Self.parseSshCommand(job)
+    }
+
+    var id: String { job.id }
+
+    var state: String { job.status?.state ?? "UNKNOWN" }
+    var isRunning: Bool { state == "RUNNING" }
+    var owner: String? { job.owner?.createdBy }
+
+    var title: String {
+        if let name = job.specification?.name, !name.isEmpty { return name }
+        if let flavor = job.status?.resolvedApplication?.metadata?.flavorName, !flavor.isEmpty { return flavor }
+        if let title = job.status?.resolvedApplication?.metadata?.title, !title.isEmpty { return title }
+        return job.specification?.application?.name ?? job.id
+    }
+
+    var subtitle: String {
+        var parts: [String] = []
+        if let app = job.specification?.application {
+            if let name = app.name { parts.append(name) }
+            if let version = app.version { parts.append(version) }
+        }
+        if let product = job.specification?.product, let category = product.category {
+            parts.append(category)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    var utilizationSupported: Bool {
+        guard let buckets = job.status?.resolvedSupport?.support else { return false }
+        for bucket in [buckets.docker, buckets.native, buckets.virtualMachine] {
+            if bucket?.utilization == true { return true }
+        }
+        return false
+    }
+
+    /// States a job never leaves once reached.
+    static let terminalStates: Set<String> = ["SUCCESS", "FAILURE", "EXPIRED"]
+
+    var cpuPercent: Double? {
+        guard let used = utilization?.usedCapacity?.cpu, let cap = utilization?.capacity?.cpu, cap > 0 else { return nil }
+        return min(100, max(0, used / cap * 100))
+    }
+
+    var memoryPercent: Double? {
+        guard let used = utilization?.usedCapacity?.memory, let cap = utilization?.capacity?.memory, cap > 0 else { return nil }
+        return min(100, max(0, used / cap * 100))
+    }
+}
+
+/// Polls the backend and publishes the dashboard state. The polling loop,
+/// refresh handling and history buffer are the Swift equivalents of the CLI's
+/// `rpc.Client` + the web UI's utilization polling.
+@MainActor
+final class MonitorModel: ObservableObject {
+    @Published var jobs: [JobRow] = []
+    @Published var projects: [UCloudProject] = []
+    @Published var selectedProjectId: String?
+    @Published var userFilter: UserFilter
+    @Published var users: [String] = []
+    @Published var featuredJobId: String?
+    @Published var vizCharts: [VizChart] = []
+    @Published var vizLabels: [VizLabel] = []
+    @Published var vizKv: [String: String] = [:]
+    @Published var vizConnected = false
+    @Published var vizSelectedTab: String?
+    @Published private(set) var lastSnapshot: WidgetSnapshot?
+    @Published var lastError: String?
+    @Published var lastUpdated: Date?
+    @Published var isRefreshing = false
+    @Published var menuLabel = "⚡ …"
+    @Published var environmentURL: String?
+    @Published var username: String?
+    @Published var needsRelogin = false
+
+    /// Onboarding: the bundled `ucloud connect` browser login, run as a
+    /// child process. `connectPhase` mirrors the flow's phase for the views.
+    let connect = ConnectFlow()
+    @Published var connectPhase: ConnectFlow.Phase = .idle
+
+    var pollInterval: Double {
+        get { UserDefaults.standard.object(forKey: "pollInterval") as? Double ?? 5 }
+        set {
+            objectWillChange.send()
+            UserDefaults.standard.set(newValue, forKey: "pollInterval")
+        }
+    }
+
+    private var history: [String: [Double]] = [:]
+    private let client = ApiClient()
+    private var loopTask: Task<Void, Never>?
+    private var autoSelectAttempted = false
+    private var defaultScopeApplied = false
+    private var vizStream: VizStream?
+
+    // MARK: Job guard (auto-stop idle GPUs + finish notifications)
+
+    /// Stop a GPU job the user started after this many idle minutes — the
+    /// value the user asked for.
+    private static let idleStopMinutes: Double = 15
+    /// CPU use below this fraction of the allocated cores counts as idle.
+    private static let idleCpuFraction: Double = 0.05
+
+    var autoStopIdleGPUs: Bool {
+        get { UserDefaults.standard.object(forKey: "autoStopIdleGPUs") as? Bool ?? false }
+        set {
+            objectWillChange.send()
+            UserDefaults.standard.set(newValue, forKey: "autoStopIdleGPUs")
+            if newValue {
+                Notifier.ensureAuthorization()
+            } else {
+                idleSince.removeAll()
+            }
+        }
+    }
+
+    var jobNotifications: Bool {
+        get { UserDefaults.standard.object(forKey: "jobNotifications") as? Bool ?? true }
+        set {
+            objectWillChange.send()
+            UserDefaults.standard.set(newValue, forKey: "jobNotifications")
+            if newValue { Notifier.ensureAuthorization() }
+        }
+    }
+
+    /// jobId → the first moment the job was observed idle (my GPU jobs only).
+    private var idleSince: [String: Date] = [:]
+    /// jobId → last state seen, for finish notifications.
+    private var lastStates: [String: String] = [:]
+    /// jobId → (title, isMine) of jobs last seen running or queued, so a job
+    /// that simply drops off the list still gets its "finished" notice.
+    private var lastSeenRunning: [String: (title: String, mine: Bool)] = [:]
+    private var lastScopeKey: String?
+
+    private func isGpuMachine(_ row: JobRow) -> Bool {
+        // SDU's GPU products are named "gpu-nvidia-…"; machine categories
+        // without "gpu" (u1-standard etc.) never qualify.
+        (row.job.specification?.product?.category ?? "").lowercased().contains("gpu")
+    }
+
+    /// Is the job doing work right now? `nil` = no usable CPU sample this
+    /// cycle — decide nothing on missing data (never stop on an absent
+    /// reading). GPU/GPU-memory counters, once the backend grows them, are
+    /// deliberately *not* activity: a parked model in VRAM is exactly the
+    /// idle burn this guard exists to catch, and stopping preserves no state.
+    private func jobIsActive(_ row: JobRow) -> Bool? {
+        guard let used = row.utilization?.usedCapacity?.cpu else { return nil }
+        if let cap = row.utilization?.capacity?.cpu, cap > 0 {
+            return used / cap >= Self.idleCpuFraction
+        }
+        return used >= 0.1 // cores, when the capacity is unknown
+    }
+
+    /// Runs every poll on the *unfiltered* job list, so the guard protects
+    /// the user's jobs even while the popover shows someone else's.
+    /// Returns the ids terminated here, to vanish from this cycle's list.
+    private func runJobGuard(rows: [JobRow], base: String, token: String) async -> Set<String> {
+        var stopped: Set<String> = []
+
+        // --- auto-stop idle GPU jobs the user started ---
+        if autoStopIdleGPUs {
+            for row in rows where row.isMine && row.isRunning && isGpuMachine(row) && row.utilization != nil {
+                switch jobIsActive(row) {
+                case .some(true):
+                    idleSince[row.id] = nil
+                case .some(false):
+                    let since = idleSince[row.id] ?? Date()
+                    idleSince[row.id] = since
+                    if Date().timeIntervalSince(since) >= Self.idleStopMinutes * 60 {
+                        do {
+                            try await client.terminateJob(
+                                base: base, token: token, jobId: row.id, project: row.projectId)
+                            idleSince[row.id] = nil
+                            stopped.insert(row.id)
+                            Notifier.post(
+                                identifier: "ucloud-autostop-\(row.id)",
+                                title: "Auto-stopped \(row.title)",
+                                body: "Idle for \(Int(Self.idleStopMinutes)) minutes — stopped to save allocation.")
+                            mlog("auto-stop: terminated idle GPU job \(row.id) (\(row.title))")
+                        } catch {
+                            // The idle clock keeps running; retry next poll.
+                            mlog("auto-stop: terminate failed for \(row.id): \(error)")
+                        }
+                    }
+                case .none:
+                    break
+                }
+            }
+            let running = Set(rows.filter { $0.isRunning }.map { $0.id })
+            idleSince = idleSince.filter { running.contains($0.key) }
+        }
+
+        // --- finish notifications for the user's own jobs ---
+        if jobNotifications {
+            let present = Set(rows.map { $0.id })
+            let scopeKey = selectedProjectId ?? "personal"
+            let scopeChanged = scopeKey != lastScopeKey
+            lastScopeKey = scopeKey
+
+            for row in rows {
+                if let previous = lastStates[row.id], previous == "RUNNING",
+                   JobRow.terminalStates.contains(row.state), row.isMine {
+                    Notifier.post(
+                        identifier: "ucloud-finished-\(row.id)",
+                        title: "Job finished: \(row.title)",
+                        body: "Ended as \(row.state.lowercased()).")
+                }
+                lastStates[row.id] = row.state
+                if row.isRunning || row.state == "IN_QUEUE" {
+                    lastSeenRunning[row.id] = (row.title, row.isMine)
+                }
+            }
+
+            // A running job that dropped off the list (same scope as before)
+            // has ended — the backend only lists RUNNING and IN_QUEUE here.
+            if !scopeChanged {
+                // Collect first: mutating a dictionary during enumeration traps.
+                let vanished = lastSeenRunning.filter { !present.contains($0.key) }
+                for (id, info) in vanished {
+                    if info.mine {
+                        Notifier.post(
+                            identifier: "ucloud-finished-\(id)",
+                            title: "Job finished: \(info.title)",
+                            body: "It is no longer running.")
+                    }
+                    lastSeenRunning.removeValue(forKey: id)
+                    lastStates.removeValue(forKey: id)
+                }
+            }
+            lastSeenRunning = lastSeenRunning.filter { present.contains($0.key) }
+            lastStates = lastStates.filter { present.contains($0.key) }
+        }
+
+        return stopped
+    }
+
+    /// Select which running job's utilization stream to follow.
+    func selectFeatured(id: String) {
+        guard featuredJobId != id else { return }
+        featuredJobId = id
+        vizSelectedTab = nil
+        // A user-initiated selection should reach the widget immediately
+        // rather than waiting out the coalescing window.
+        lastWidgetReload = .distantPast
+        syncVizStream()
+        publishWidgetSnapshot()
+    }
+
+    /// Short label for the current user filter, shown on the widget chip.
+    private var filterLabel: String {
+        switch userFilter {
+        case .all: return "all"
+        case .onlyMe: return "me"
+        case .user(let name): return name.split(separator: "#").first.map(String.init) ?? name
+        }
+    }
+
+    /// Short label for the current project scope, shown on the widget chip.
+    var projectLabel: String {
+        if selectedProjectId == Scope.allProjects.rawValue { return "all" }
+        if let id = selectedProjectId, let project = projects.first(where: { $0.id == id }) {
+            let title = project.title ?? id
+            return String(title.split(separator: " ").first ?? Substring(title))
+        }
+        if selectedProjectId != nil { return "project" }
+        return "personal"
+    }
+
+    /// The widget's project chip cycles: personal → each project →
+    /// everything → back to personal.
+    func cycleProject() {
+        var order: [String?] = [nil]
+        order += projects.map { $0.id }
+        order.append(Scope.allProjects.rawValue)
+        let index = order.firstIndex(where: { $0 == selectedProjectId }) ?? 0
+        let next = order[(index + 1) % order.count]
+        // A user-initiated change should reach the widget without waiting
+        // out the coalescing window.
+        lastWidgetReload = .distantPast
+        selectProject(id: next)
+    }
+
+    /// The widget's filter chip cycles: all users → me → each user with
+    /// active jobs → back to all.
+    func cycleUserFilter() {
+        let order: [UserFilter] = [.all, .onlyMe] + users.map { UserFilter.user($0) }
+        guard !order.isEmpty else { return }
+        let current: UserFilter = userFilter
+        let index = order.firstIndex(where: { $0 == current }) ?? order.count - 1
+        let next = order[(index + 1) % order.count]
+        selectUser(next)
+        // A user-initiated change should reach the widget without waiting
+        // out the coalescing window.
+        lastWidgetReload = .distantPast
+        refreshNow()
+    }
+
+    /// The widget's chart tab pills set the same selection the popover uses.
+    func selectVizTab(_ tab: String) {
+        guard vizCharts.contains(where: { $0.tab == tab }), vizSelectedTab != tab else { return }
+        vizSelectedTab = tab
+        // A user-initiated tab change should reach the widget immediately
+        // rather than waiting out the coalescing window.
+        lastWidgetReload = .distantPast
+        publishWidgetSnapshot()
+    }
+
+    /// The widget taps through `ucloud-monitor://select/<job id>`,
+    /// `ucloud-monitor://filter/cycle`, `ucloud-monitor://project/cycle` and
+    /// `ucloud-monitor://tab/<tab>`.
+    func handleWidgetURL(_ url: URL) {
+        guard url.scheme == "ucloud-monitor" else { return }
+        let action = url.host ?? ""
+        let argument = url.pathComponents.filter { $0 != "/" }.first ?? ""
+        switch action {
+        case "select" where !argument.isEmpty:
+            selectFeatured(id: argument)
+        case "filter" where argument == "cycle":
+            cycleUserFilter()
+        case "project" where argument == "cycle":
+            cycleProject()
+        case "project" where !argument.isEmpty:
+            // Direct pick from the widget's chip row.
+            selectProject(id: argument == "personal" ? nil : argument)
+        case "tab" where !argument.isEmpty:
+            selectVizTab(argument)
+        case "connect" where argument == "start":
+            startConnect()
+        case "connect" where argument == "cancel":
+            cancelConnect()
+        default:
+            break
+        }
+    }
+
+    /// Starts/stops the `jobs.follow` stream so exactly one running job is
+    /// followed — the selected one, else the first (own runs sort first).
+    private func syncVizStream() {
+        let runningIds = Set(jobs.filter { $0.isRunning }.map { $0.id })
+
+        var desired = featuredJobId
+        if desired == nil || !runningIds.contains(desired ?? "") {
+            desired = jobs.first { $0.isRunning }?.id
+            featuredJobId = desired
+        }
+
+        guard let jobId = desired, runningIds.contains(jobId) else {
+            vizStream?.stop()
+            vizStream = nil
+            vizCharts = []
+            vizLabels = []
+            vizKv = [:]
+            vizConnected = false
+            return
+        }
+
+        if let stream = vizStream, stream.jobId == jobId { return }
+        vizStream?.stop()
+
+        // The job's own project scopes the stream (also correct in
+        // all-projects mode, where `selectedProjectId` is the sentinel).
+        let projectForStream = jobs.first { $0.id == jobId }?.projectId
+        mlog("viz: following job \(jobId) project=\(projectForStream ?? "personal")")
+        let client = client
+        let stream = VizStream(jobId: jobId, projectId: projectForStream) {
+            guard let config = ConfigStore.load(),
+                  let base = config.baseURL,
+                  let refresh = config.refreshToken else { return nil }
+            guard let token = try? await client.currentToken(base: base, refreshToken: refresh) else { return nil }
+            return (base, token, projectForStream)
+        }
+        stream.onUpdate = { [weak self] in self?.vizDidUpdate() }
+        vizStream = stream
+        vizCharts = []
+        vizLabels = []
+        vizKv = [:]
+        stream.start()
+    }
+
+    private func vizDidUpdate() {
+        guard let stream = vizStream else { return }
+        vizCharts = stream.charts
+        vizLabels = stream.labels
+        vizKv = stream.kv
+        vizConnected = stream.connected
+        if let tab = vizSelectedTab, !vizCharts.contains(where: { $0.tab == tab }) {
+            vizSelectedTab = nil
+        }
+        updateMenuLabel()
+        publishWidgetSnapshot()
+    }
+
+    // MARK: WidgetKit snapshot
+    //
+    // The widget extension reads a compact snapshot file; the app is the
+    // single live data source (polling + jobs.follow stream).
+
+    private var lastWidgetReload = Date.distantPast
+
+    /// Compact chart payloads for the widget's Stocks-style plot — the
+    /// featured job's live stream, trimmed to the most recent samples.
+    private var widgetCharts: [WidgetChartSnapshot] {
+        vizCharts.prefix(6).map { chart in
+            WidgetChartSnapshot(
+                tab: chart.tab,
+                names: chart.series.map { $0.name },
+                series: chart.data.map { $0.suffix(90).map(\.v) },
+                current: chart.current,
+                yUnit: chart.yUnit,
+                yMaximum: chart.yMaximum,
+                yMinimum: chart.yMinimum)
+        }
+    }
+
+    private func publishWidgetSnapshot() {
+        var snapshot = WidgetSnapshot(
+            updatedAt: Date().timeIntervalSince1970,
+            environment: environmentURL,
+            username: username,
+            featuredId: featuredJobId,
+            filterLabel: filterLabel,
+            projectLabel: projectLabel,
+            jobs: [],
+            charts: widgetCharts,
+            selectedTab: vizSelectedTab)
+
+        // Selectable scopes for the widget's chip row: personal, each
+        // project (capped), then everything.
+        var refs: [WidgetProjectRef] = [WidgetProjectRef(id: "personal", label: "personal")]
+        var seenLabels: Set<String> = []
+        for project in projects.prefix(5) {
+            let title = project.title ?? project.id
+            let words = title.split(separator: " ").map(String.init)
+            var label = words.first ?? title
+            if seenLabels.contains(label) {
+                // Two projects sharing the first word (two "DFM"s): extend
+                // with the next word, or number the chip when the title has
+                // only one word.
+                let extended = words.count > 1 ? words[0] + " " + words[1] : nil
+                if let extended, !seenLabels.contains(extended) {
+                    label = extended
+                } else {
+                    var n = 2
+                    while seenLabels.contains(label + "·\(n)") { n += 1 }
+                    label += "·\(n)"
+                }
+            }
+            seenLabels.insert(label)
+            // Keep the chip row compact; long names get an ellipsis.
+            refs.append(WidgetProjectRef(
+                id: project.id,
+                label: label.count > 12 ? String(label.prefix(11)) + "…" : label))
+        }
+        refs.append(WidgetProjectRef(id: Scope.allProjects.rawValue, label: "all"))
+        if let current = selectedProjectId {
+            for index in refs.indices where refs[index].id == current {
+                refs[index].isCurrent = true
+            }
+        } else {
+            refs[0].isCurrent = true
+        }
+        snapshot.projects = refs
+
+        for row in jobs {
+            var job = WidgetJobSnapshot(
+                id: row.id,
+                title: row.title,
+                project: row.projectTitle,
+                state: row.state,
+                isMine: row.isMine,
+                owner: row.owner,
+                expiresAt: row.job.status?.expiresAt,
+                cpuPercent: nil, gpuPercent: nil,
+                memUsed: nil, memTotal: nil, vramUsed: nil, vramTotal: nil,
+                netIn: nil, netOut: nil,
+                cpuSeries: history[row.id] ?? [],
+                gpuSeries: [])
+
+            if row.id == featuredJobId {
+                enrichFromStream(&job)
+            } else if let utilization = row.utilization {
+                job.cpuPercent = row.cpuPercent
+                job.memUsed = utilization.usedCapacity?.memory
+                job.memTotal = utilization.capacity?.memory
+                job.gpuPercent = gpuPercent(utilization)
+            }
+
+            snapshot.jobs.append(job)
+        }
+
+        lastSnapshot = snapshot
+        SnapshotStore.write(snapshot)
+        nudgeWidgetKit()
+    }
+
+    private func enrichFromStream(_ job: inout WidgetJobSnapshot) {
+        for chart in vizCharts {
+            let lower = chart.tab.lowercased()
+            let current = chart.current.first ?? nil
+
+            if lower.contains("cpu") {
+                if let value = current, let maximum = chart.yMaximum, maximum > 0 {
+                    job.cpuPercent = value / maximum * 100
+                    job.cpuSeries = chart.data.first.map { series in
+                        series.suffix(60).map { sample in
+                            min(100, max(0, sample.v / maximum * 100))
+                        }
+                    } ?? job.cpuSeries
+                }
+            } else if lower.contains("gpu memory") {
+                job.vramUsed = current
+                job.vramTotal = chart.yMaximum
+            } else if lower.contains("gpu") {
+                if let value = current, let maximum = chart.yMaximum, maximum > 0 {
+                    job.gpuPercent = value / maximum * 100
+                    job.gpuSeries = chart.data.first.map { series in
+                        series.suffix(60).map { sample in
+                            min(100, max(0, sample.v / maximum * 100))
+                        }
+                    } ?? job.gpuSeries
+                }
+            } else if lower.contains("network") {
+                job.netIn = chart.current.count > 0 ? chart.current[0] : nil
+                job.netOut = chart.current.count > 1 ? chart.current[1] : nil
+                // Normalized against the window's own peak — network has no
+                // fixed hardware maximum to scale against.
+                if let series = chart.data.first {
+                    let window = series.suffix(60).map { $0.v }
+                    let peak = max(window.max() ?? 0, 1024)
+                    job.netSeries = window.map { min(100, max(0, $0 / peak * 100)) }
+                }
+            } else if lower.contains("memory") {
+                job.memUsed = current
+                job.memTotal = chart.yMaximum
+                if let value = current, let maximum = chart.yMaximum, maximum > 0 {
+                    job.memSeries = chart.data.first.map { series in
+                        series.suffix(60).map { sample in
+                            min(100, max(0, sample.v / maximum * 100))
+                        }
+                    } ?? []
+                }
+            }
+        }
+    }
+
+    private func gpuPercent(_ utilization: Utilization) -> Double? {
+        guard let used = utilization.usedCapacity?.gpu, let cap = utilization.capacity?.gpu, cap > 0 else { return nil }
+        return used / cap * 100
+    }
+
+    private func nudgeWidgetKit() {
+        // WidgetKit coalesces aggressively; ask at most every ~12s.
+        let now = Date()
+        guard now.timeIntervalSince(lastWidgetReload) >= 12 else { return }
+        lastWidgetReload = now
+        WidgetCenter.shared.reloadTimelines(ofKind: "UCloudJobs")
+    }
+
+    init() {
+        selectedProjectId = UserDefaults.standard.string(forKey: "selectedProjectId")
+        let saved = UserDefaults.standard.string(forKey: "userFilter") ?? ""
+        if saved.isEmpty {
+            userFilter = .all
+        } else if saved == "@me" {
+            userFilter = .onlyMe
+        } else {
+            userFilter = .user(saved)
+        }
+        connect.onPhase = { [weak self] phase in
+            guard let self else { return }
+            self.connectPhase = phase
+            if case .success = phase {
+                // The token just landed in ~/.config/ucloud/config.yaml —
+                // pick it up at once instead of waiting for the next poll.
+                self.connectPhase = .idle
+                self.refreshNow()
+            }
+        }
+    }
+
+    var selectedProjectTitle: String {
+        if selectedProjectId == Scope.allProjects.rawValue { return "Everything" }
+        if let id = selectedProjectId, let project = projects.first(where: { $0.id == id }) {
+            return project.title ?? id
+        }
+        if selectedProjectId != nil { return "Unknown project" }
+        return "Personal workspace"
+    }
+
+    private enum Scope: String {
+        case allProjects = "@all-projects"
+    }
+
+    var knownUsers: [String] { users }
+
+    func selectUser(_ filter: UserFilter) {
+        userFilter = filter
+        switch filter {
+        case .all: UserDefaults.standard.set("", forKey: "userFilter")
+        case .onlyMe: UserDefaults.standard.set("@me", forKey: "userFilter")
+        case .user(let name): UserDefaults.standard.set(name, forKey: "userFilter")
+        }
+        objectWillChange.send()
+    }
+
+    func matchesUserFilter(_ row: JobRow, username: String?) -> Bool {
+        switch userFilter {
+        case .all: return true
+        case .onlyMe:
+            guard let username = username, !username.isEmpty else { return true }
+            return row.owner == username
+        case .user(let name): return row.owner == name
+        }
+    }
+
+    func selectProject(id: String?) {
+        applyProjectSelection(id: id)
+        refreshNow()
+    }
+
+    private func applyProjectSelection(id: String?) {
+        selectedProjectId = id
+        if let id = id {
+            UserDefaults.standard.set(id, forKey: "selectedProjectId")
+        } else {
+            UserDefaults.standard.removeObject(forKey: "selectedProjectId")
+        }
+    }
+
+    func start() {
+        guard loopTask == nil else { return }
+        mlog("start: poll loop begins")
+        if autoStopIdleGPUs || jobNotifications {
+            Notifier.ensureAuthorization()
+        }
+        loopTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.poll()
+                let interval = self?.pollInterval ?? 5
+                try? await Task.sleep(nanoseconds: UInt64(max(2, interval) * 1_000_000_000))
+            }
+        }
+    }
+
+    var cpuHistory: [String: [Double]] { history }
+
+    func poll() async {
+        isRefreshing = true
+        defer { isRefreshing = false }
+        do {
+            try await pollOnce()
+        } catch let error as UCloudApiError where error.status == 401 {
+            do {
+                try await pollOnce(forceRefresh: true)
+            } catch {
+                fail(with: error)
+            }
+        } catch {
+            fail(with: error)
+        }
+    }
+
+    private func pollOnce(forceRefresh: Bool = false) async throws {
+        guard let config = ConfigStore.load(), let base = config.baseURL else {
+            mlog("poll: no CLI config at ~/.config/ucloud/config.yaml")
+            jobs = []
+            lastError = "No UCloud CLI config found at ~/.config/ucloud/config.yaml.\nRun `ucloud connect` in a terminal."
+            needsRelogin = true
+            environmentURL = nil
+            username = nil
+            updateMenuLabel()
+            return
+        }
+        mlog("poll: base=\(base) scope=\(selectedProjectId ?? "personal")")
+
+        // A browser-login token is bound to one server (see the cli-web-login
+        // branch of ucloud-cli): never send it anywhere else.
+        if let bound = config.tokenServer, !bound.isEmpty, bound != base {
+            jobs = []
+            lastError = "The stored login belongs to \(bound), but the active environment is \(base).\nRun `ucloud connect` again."
+            needsRelogin = true
+            environmentURL = base
+            username = config.username
+            updateMenuLabel()
+            return
+        }
+
+        guard let refreshToken = config.refreshToken, !refreshToken.isEmpty else {
+            jobs = []
+            lastError = "Not logged in. Run `ucloud connect` in a terminal."
+            needsRelogin = true
+            environmentURL = base
+            username = config.username
+            updateMenuLabel()
+            return
+        }
+
+        environmentURL = base
+        username = config.username
+        needsRelogin = false
+
+        let token = forceRefresh
+            ? try await client.forceRefresh(base: base, refreshToken: refreshToken)
+            : try await client.currentToken(base: base, refreshToken: refreshToken)
+
+        projects = try await client.browseProjects(base: base, token: token)
+        mlog("poll: projects=\(projects.count)")
+        autoSelectProject(from: config)
+
+        var fetched: [(job: Job, projectTitle: String?)] = []
+        if selectedProjectId == Scope.allProjects.rawValue {
+            let projectList = projects
+            let client = self.client
+            var results: [(job: Job, projectTitle: String?)] = []
+            try await withThrowingTaskGroup(of: [(job: Job, projectTitle: String?)].self) { group in
+                for project in projectList {
+                    group.addTask {
+                        do {
+                            var pairs: [(job: Job, projectTitle: String?)] = []
+                            for state in ["RUNNING", "IN_QUEUE"] {
+                                let jobs = try await client.browseJobs(
+                                    base: base, token: token, state: state, project: project.id)
+                                pairs += jobs.map { (job: $0, projectTitle: project.title) }
+                            }
+                            return pairs
+                        } catch let error as UCloudApiError where error.status == 401 {
+                            throw error
+                        } catch {
+                            return []
+                        }
+                    }
+                }
+                // The personal workspace is not a project — sweep it too so
+                // the "Everything" scope really is everything.
+                group.addTask {
+                    do {
+                        var pairs: [(job: Job, projectTitle: String?)] = []
+                        for state in ["RUNNING", "IN_QUEUE"] {
+                            let jobs = try await client.browseJobs(
+                                base: base, token: token, state: state, project: nil)
+                            pairs += jobs.map { (job: $0, projectTitle: "Personal") }
+                        }
+                        return pairs
+                    } catch let error as UCloudApiError where error.status == 401 {
+                        throw error
+                    } catch {
+                        return []
+                    }
+                }
+                for try await part in group {
+                    results += part
+                }
+            }
+            fetched = results
+        } else {
+            for state in ["RUNNING", "IN_QUEUE"] {
+                let jobs = try await client.browseJobs(
+                    base: base, token: token, state: state, project: selectedProjectId)
+                fetched += jobs.map { (job: $0, projectTitle: nil) }
+            }
+        }
+
+        var rows: [JobRow] = []
+        for entry in fetched {
+            let job = entry.job
+            var row = JobRow(
+                job: job, utilization: nil, utilizationUnsupported: false,
+                projectTitle: entry.projectTitle,
+                isMine: (job.owner?.createdBy ?? "") == username && username != nil)
+
+            if job.status?.state == "RUNNING" && row.utilizationSupported {
+                do {
+                    let utilization = try await client.retrieveUtilization(
+                        base: base, token: token, jobId: job.id, project: selectedProjectId == Scope.allProjects.rawValue ? nil : selectedProjectId)
+                    row.utilization = utilization
+                    appendHistory(jobId: job.id, utilization: utilization)
+                } catch let error as UCloudApiError where error.status == 401 {
+                    throw error
+                } catch {
+                    row.utilizationUnsupported = true
+                }
+            } else if job.status?.state == "RUNNING" {
+                row.utilizationUnsupported = true
+            }
+
+            rows.append(row)
+        }
+
+        // Idle auto-stop + finish notifications run on the full list,
+        // before the user filter narrows the view.
+        let stoppedIds = await runJobGuard(rows: rows, base: base, token: token)
+        if !stoppedIds.isEmpty {
+            rows.removeAll { stoppedIds.contains($0.id) }
+        }
+
+        users = Array(Set(rows.compactMap { $0.owner })).sorted()
+        rows = rows.filter { matchesUserFilter($0, username: username) }
+        mlog("poll: jobs=\(rows.count) mine=\(rows.filter { $0.isMine }.count)")
+
+        // First poll: if the user has never picked a scope and the personal
+        // workspace has nothing running, start on "All projects" — that is
+        // where the action is for shared project work.
+        if !defaultScopeApplied {
+            defaultScopeApplied = true
+            if UserDefaults.standard.object(forKey: "selectedProjectId") == nil
+                && rows.isEmpty && !projects.isEmpty {
+                applyProjectSelection(id: Scope.allProjects.rawValue)
+                return try await pollOnce()
+            }
+        }
+
+        // Own runs float to the top of every list view.
+        rows.sort { lhs, rhs in
+            if lhs.isMine != rhs.isMine { return lhs.isMine }
+            if lhs.isRunning != rhs.isRunning { return lhs.isRunning }
+            let l = lhs.job.status?.startedAt ?? 0
+            let r = rhs.job.status?.startedAt ?? 0
+            return l > r
+        }
+
+        jobs = rows
+        lastError = nil
+        lastUpdated = Date()
+        updateMenuLabel()
+        syncVizStream()
+        publishWidgetSnapshot()
+    }
+
+    /// Follow the CLI's `ucloud workspace use` choice the first time we see it.
+    private func autoSelectProject(from config: UCloudConfig) {
+        guard !autoSelectAttempted else { return }
+        autoSelectAttempted = true
+        guard selectedProjectId == nil,
+              let workspace = config.currentWorkspace, !workspace.isEmpty,
+              let match = projects.first(where: {
+                  ConfigStore.workspaceSlug($0.title ?? "") == workspace
+                      || ($0.title ?? "").lowercased() == workspace.lowercased()
+              }) else { return }
+        applyProjectSelection(id: match.id)
+    }
+
+    private func appendHistory(jobId: String, utilization: Utilization) {
+        var series = history[jobId] ?? []
+        if let used = utilization.usedCapacity?.cpu, let capacity = utilization.capacity?.cpu, capacity > 0 {
+            series.append(min(100, max(0, used / capacity * 100)))
+        } else if let used = utilization.usedCapacity?.cpu {
+            series.append(used)
+        }
+        if series.count > 120 { series.removeFirst(series.count - 120) }
+        history[jobId] = series
+    }
+
+    private func fail(with error: Error) {
+        if (error as? UCloudApiError)?.status == 401 {
+            lastError = "Session expired. Run `ucloud connect` in a terminal to log in again."
+            needsRelogin = true
+        } else if let apiError = error as? UCloudApiError {
+            lastError = apiError.message
+        } else if error is DecodingError {
+            lastError = "Could not parse the backend response."
+        } else {
+            lastError = "Cannot reach \(environmentURL ?? "the backend"): \(error.localizedDescription)"
+        }
+        updateMenuLabel()
+    }
+
+    private func updateMenuLabel() {
+        let running = jobs.filter { $0.isRunning }
+        if needsRelogin {
+            menuLabel = "⚡ off"
+            return
+        }
+        if running.isEmpty {
+            menuLabel = "⚡ 0"
+            return
+        }
+
+        // The featured job's live headline from the utilization stream.
+        if let chart = vizCharts.first(where: { $0.tab.lowercased().contains("cpu") }),
+           let value = chart.current.first ?? nil,
+           let maximum = chart.yMaximum, maximum > 0 {
+            menuLabel = "⚡ \(percentText(value / maximum * 100)) · \(running.count)"
+            return
+        }
+
+        let withUtilization = running.filter { $0.utilization != nil }
+        if !withUtilization.isEmpty {
+            let used = withUtilization.compactMap { $0.utilization?.usedCapacity?.cpu }.reduce(0, +)
+            let capacity = withUtilization.compactMap { $0.utilization?.capacity?.cpu }.reduce(0, +)
+            if capacity > 0 {
+                menuLabel = "⚡ \(percentText(used / capacity * 100)) · \(running.count)"
+                return
+            }
+        }
+        menuLabel = "⚡ \(running.count)"
+    }
+
+    func refreshNow() {
+        Task { await poll() }
+    }
+
+    // MARK: Onboarding (bundled CLI sign-in)
+
+    func startConnect() {
+        mlog("connect: launching bundled CLI login")
+        connect.start()
+    }
+
+    func cancelConnect() {
+        connect.cancel()
+    }
+
+    func openWeb() {
+        if let base = environmentURL, let url = URL(string: base + "/app/jobs") {
+            WebOpener.open(url)
+        }
+    }
+}
+
+/// Opens UCloud links in Chrome/Chromium when installed — the UCloud web app
+/// misbehaves in Safari — without changing the user's system default browser.
+enum WebOpener {
+    private static let preferredBundleIds = [
+        "com.google.Chrome",
+        "org.chromium.Chromium",
+        "com.google.Chrome.canary",
+    ]
+
+    static func open(_ url: URL) {
+        let workspace = NSWorkspace.shared
+        for bundleId in preferredBundleIds {
+            if let appURL = workspace.urlForApplication(withBundleIdentifier: bundleId) {
+                let configuration = NSWorkspace.OpenConfiguration()
+                configuration.activates = true
+                workspace.open([url], withApplicationAt: appURL, configuration: configuration)
+                return
+            }
+        }
+        workspace.open(url)
+    }
+}

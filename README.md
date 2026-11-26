@@ -1,0 +1,122 @@
+# uCloud Monitor (macOS)
+
+A little menu-bar app for the Mac that monitors **active UCloud jobs** —
+including the live utilization charts (CPU / Memory / Network / GPU
+utilization / GPU memory) that the UCloud web app shows on a job page — plus
+a real WidgetKit desktop/Notification-Center widget and a floating glass card.
+Stocks-style dashboard, liquid-glass surfaces.
+
+It is deliberately built on the same mechanisms as the UCloud platform
+(web client, provider integration, CLI):
+
+| Concern | Mechanism | Where in the UCloud codebase |
+|---|---|---|
+| Login token | Refresh token from the UCloud CLI config, swapped for an access token via `POST /auth/refresh` | `ucloud-cli/pkg/shared/config.go`, `provider-integration/shared/pkg/rpc/client.go` |
+| Server binding | A token saved by `ucloud connect --web` is only valid for the server it was issued for | Peter's `cli-web-login` branch (`ucloud-cli/pkg/shared/config.go`) |
+| Job discovery | `GET /api/jobs/browse?filterState=RUNNING\|IN_QUEUE` with the `Project` header; personal / all projects / one project | `frontend-web/webclient/app/UCloud/index.ts` (`JobsBrowseRequest`) |
+| **Live utilization** | **`jobs.follow` WebSocket** (`wss://<server>/api/jobs`, subscribe `{call, bearer, payload:{id}, project}`) → log entries on the `ui`/`data` channels carry ucviz widget packets; `utilization-data` rows feed the charts | `frontend-web/webclient/app/Applications/Jobs/View.tsx` (`useJobUpdates`), `JobViz/StreamProcessor.ts`, `provider-integration/im2/pkg/ucviz` |
+| Sampling semantics | Same numbers as the provider's on-machine sampler (cgroup CPU/mem, nvidia-smi) | `provider-integration/im2/pkg/ucmetrics` |
+
+Key insight that makes the charts possible: the web app's utilization tab is
+**not** served by `jobs.retrieveUtilization` (that endpoint does not exist on
+production cloud.sdu.dk — it returns 404). The data streams over the
+`jobs.follow` WebSocket as `ucviz` widget packets, emitted roughly every
+0.3 s. `Sources/VizStream.swift` is a Swift port of exactly that client.
+
+## What it shows
+
+- **Stocks-style two-pane popover**: job list on the left (your own runs on
+  top, `you` chip), big detail pane on the right — tabbed live chart (CPU →
+  Memory → Network → GPU utilization → GPU memory, whatever the job's `ucviz`
+  emits) with Stocks-style autoscaling, and a stat grid below. Time-left chip
+  in the header (orange under one hour).
+- Scope picker with an **Everything** view: the personal workspace **plus**
+  all your projects fetched in parallel — combined with the user filter
+  (all users / only me / pick a user, built from the owners of the fetched
+  jobs) that gives "all my active jobs across projects" or everyone's.
+- **WidgetKit widget** ("UCloud jobs", small/medium/large): compact live
+  metrics for the featured job plus the other running jobs, styled after the
+  stock Notification-Centre widgets (glass, big hero number, colored-dot
+  rows, mini bar chart). Add it from Notification Center → Edit Widgets, or
+  right-click the desktop → Edit Widgets.
+- UCloud links open in Chrome/Chromium when installed, leaving Safari as the
+  system default.
+- **Finish notifications** (native banners when a job finishes — opt-in) and
+  **auto-stop of idle GPUs** (opt-in, off by default): a GPU job that has used
+  ≤ 5 % CPU for 15 minutes is stopped through the API, releasing the allocation.
+- **Guided first-run sign-in** through a bundled UCloud CLI build
+  (`connect --web`). The app stores no credentials of its own — it reads the
+  CLI's `~/.config/ucloud/config.yaml` on every poll.
+
+## How the widget gets its data
+
+The menu-bar app is the single live data source (polling + `jobs.follow`).
+After every poll and every stream update it writes a compact, key-free
+snapshot to the shared **App Group container**
+(`~/Library/Group Containers/<TEAMID>.dk.ucloud.monitor/widget-snapshot.json`,
+atomic replace) and calls `WidgetCenter.reloadTimelines` (coalesced to ~12 s;
+WidgetKit applies its own budget). The sandboxed extension only reads that
+file in `getTimeline`. The build script derives the group id and entitlements
+from the signing certificate's team automatically.
+
+Notes on building/running the extension without Xcode (documented here so it
+doesn't have to be rediscovered):
+
+- The appex must be linked with the **`_NSExtensionMain` entry point**
+  (`swiftc -application-extension ... -Xlinker -e -Xlinker _NSExtensionMain`).
+  Without it `WidgetBundle.main()` returns immediately and the process dies
+  silently (same failure as CodexBar #1095 on macOS 26).
+- The appex **must be sandboxed** (`com.apple.security.app-sandbox`); the
+  system refuses unsandboxed plug-ins. Data sharing goes through a real
+  **App Group** (`TEAMID.dk.ucloud.monitor`) — inside the sandbox,
+  `~/Library/Application Support` is silently remapped into the extension's
+  own container, so a plain file path does not survive the boundary.
+- chronod caches widget descriptors only for **Apple-issued signatures** —
+  ad-hoc appexes get registered by pluginkit but silently purged
+  ("purging instead … isApple? false"). The build script therefore picks up
+  an "Apple Development" identity from the keychain when one exists.
+- Install the app in `/Applications` (or `~/Applications`) and launch it once;
+  discovery outside standard locations is unreliable. Go/no-go check:
+  `pluginkit -m -p com.apple.widgetkit-extension | grep ucloud`.
+
+## Build & run
+
+```bash
+./build.sh
+cp -R build/ucloud-monitor.app /Applications/ && open /Applications/ucloud-monitor.app
+```
+
+Requires the UCloud CLI to be logged in at least once (`ucloud connect`; on
+installations without the external CLI login service, `ucloud connect --web`
+from Peter's `cli-web-login` branch). The app re-reads
+`~/.config/ucloud/config.yaml` on every poll, so re-logging-in is picked up
+live without restarting the app.
+
+### Distributable .dmg
+
+```bash
+./release.sh   # → dist/ucloud-monitor.dmg (universal: Apple silicon + Intel)
+```
+
+When a **Developer ID Application** certificate and a notarytool credential
+profile (`ucloud-notary`) are configured, the app and dmg are signed with
+hardened runtime, notarized and stapled; otherwise the script falls back to
+the development identity (recipients right-click → Open once). Building the
+embedded onboarding CLI expects a UCloud monorepo checkout containing the
+`cli-web-login` ref next to this folder — see `CLI_REF` in `build.sh`.
+Without it the app still builds, but first-run sign-in is absent.
+
+## Files
+
+- `Sources/ConfigStore.swift` — minimal parser for `~/.config/ucloud/config.yaml`
+- `Sources/ApiClient.swift` — refresh + bearer auth, `jobs.browse`, `projects.v2.browse`, `jobs.retrieveUtilization` (fallback)
+- `Sources/VizStream.swift` — `jobs.follow` WebSocket client + ucviz widget-packet parser (port of `JobViz/StreamProcessor.ts`)
+- `Sources/MonitorModel.swift` — polling loop, project/user scoping, featured-job stream lifecycle, own-runs-first sorting, snapshot publishing
+- `Sources/Views.swift` — the Stocks-style popover (list pane + chart + stat grid, adaptive glass)
+- `Sources/WidgetSnapshot.swift` — compact snapshot model + App-Group file store + shared compact-view helpers
+- `Widget/UCloudWidget.swift` — the WidgetKit extension (small/medium/large)
+- `Sources/Main.swift` — app entry, `NSStatusItem` + `NSPopover`, the
+  hand-drawn status-bar rocket, notification delegate
+- `Sources/ConnectFlow.swift` — first-run onboarding: spawns the bundled
+  CLI's `connect --web` browser login
+- `Sources/Notifier.swift` — `UNUserNotificationCenter` wrapper

@@ -1,0 +1,1092 @@
+import SwiftUI
+
+// MARK: - Formatting helpers
+
+func formatGib(_ bytes: Double?) -> String {
+    guard let bytes = bytes, bytes > 0 else { return "—" }
+    return String(format: "%.1f GiB", bytes / 1_073_741_824)
+}
+
+func formatSize(_ bytes: Double) -> String {
+    let units: [(Double, String)] = [(1_099_511_627_776, "TiB"), (1_073_741_824, "GiB"), (1_048_576, "MiB")]
+    for (factor, suffix) in units where bytes >= factor {
+        return String(format: "%.1f %@", bytes / factor, suffix)
+    }
+    return String(format: "%.0f KiB", bytes / 1024)
+}
+
+func formatVizValue(_ value: Double, unit: Int) -> String {
+    switch unit {
+    case 3:
+        return value >= 100 ? String(format: "%.0f%%", value) : String(format: "%.1f%%", value)
+    case 2:
+        return String(format: "%.1f%%", value * 100)
+    case 4: return formatSize(value)
+    case 5: return formatSize(value) + "/s"
+    case 6:
+        return Date(timeIntervalSince1970: value / 1000).formatted(date: .omitted, time: .standard)
+    default:
+        return value >= 1000 ? String(format: "%.0f", value) : String(format: "%.1f", value)
+    }
+}
+
+func formatTimeLeft(_ expiresAt: Double?) -> String? {
+    guard let expiresAt = expiresAt, expiresAt > 0 else { return nil }
+    let remaining = expiresAt - Date().timeIntervalSince1970 * 1000
+    if remaining <= 0 { return "expired" }
+    let hours = Int(remaining / 3_600_000)
+    let minutes = Int(remaining / 60_000) % 60
+    if hours > 48 { return String(format: "%dd left", hours / 24) }
+    if hours > 0 { return String(format: "%dh %dm left", hours, minutes) }
+    return String(format: "%dm left", minutes)
+}
+
+// MARK: - Accents (data-series colors; text itself stays adaptive)
+
+enum Vibe {
+    static let blue = Color(red: 0.30, green: 0.56, blue: 1.00)
+    static let purple = Color(red: 0.62, green: 0.48, blue: 0.98)
+    static let pink = Color(red: 0.94, green: 0.42, blue: 0.70)
+    static let orange = Color(red: 0.96, green: 0.55, blue: 0.22)
+    static let green = Color(red: 0.16, green: 0.75, blue: 0.55)
+
+    static func accent(forTab tab: String) -> Color {
+        let lower = tab.lowercased()
+        if lower.contains("gpu memory") { return orange }
+        if lower.contains("gpu") { return pink }
+        if lower.contains("memory") { return purple }
+        if lower.contains("network") { return green }
+        return blue
+    }
+
+    static func accent(forState state: String) -> Color {
+        switch state {
+        case "RUNNING": return green
+        case "IN_QUEUE": return orange
+        case "CANCELING": return pink
+        default: return Color.secondary
+        }
+    }
+
+    static func symbol(forIcon icon: Int) -> String {
+        switch icon {
+        case 2: return "cpu"
+        case 3: return "desktopcomputer"
+        case 4: return "memorychip"
+        case 5: return "network"
+        case 6: return "folder"
+        case 7: return "externaldrive"
+        case 9: return "info.circle"
+        case 10: return "exclamationmark.triangle"
+        default: return "waveform.path.ecg"
+        }
+    }
+}
+
+// MARK: - Popover — Stocks-inspired: list pane + detail pane on adaptive glass
+
+struct PopoverView: View {
+    @ObservedObject var model: MonitorModel
+    @State private var showSettings = false
+
+    var body: some View {
+        ZStack {
+            // Liquid-glass base: a thicker system material (adapts to
+            // light/dark) with a faint cool/warm tint — thick enough that
+            // small dashboard text keeps its contrast over busy wallpapers.
+            Rectangle()
+                .fill(.thickMaterial)
+            LinearGradient(
+                colors: [Vibe.blue.opacity(0.08), Vibe.purple.opacity(0.04), Vibe.orange.opacity(0.04)],
+                startPoint: .topTrailing, endPoint: .bottomLeading)
+            VStack(spacing: 0) {
+                header
+                controls
+
+                Rectangle().fill(Color.primary.opacity(0.10)).frame(height: 1)
+
+                if model.needsRelogin {
+                    notConnected
+                } else if model.jobs.isEmpty {
+                    emptyState(model.lastError)
+                } else {
+                    twoPane
+                }
+
+                Rectangle().fill(Color.primary.opacity(0.10)).frame(height: 1)
+                footer
+            }
+            RoundedRectangle(cornerRadius: 0)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.45), Color.white.opacity(0.08)],
+                        startPoint: .top, endPoint: .bottom),
+                    lineWidth: 0.8)
+        }
+        .frame(width: 530)
+        .frame(maxHeight: 700)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .sheet(isPresented: $showSettings) {
+            SettingsSheet(model: model)
+        }
+    }
+
+    private var header: some View {
+        HStack(alignment: .center, spacing: 10) {
+            // The app's own icon (the U + rocket squircle) — one source of
+            // truth with the bundle icon, so rebranding stays automatic.
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 26, height: 26)
+            Text("uCloud Monitor")
+                .font(.system(size: 14, weight: .semibold))
+            Spacer()
+            if let updated = model.lastUpdated {
+                Text(updated, style: .relative)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Color.primary.opacity(0.6))
+            }
+            Button {
+                model.refreshNow()
+            } label: {
+                // Spins while a poll is in flight; static arrow otherwise.
+                if model.isRefreshing {
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(width: 14, height: 14)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .buttonStyle(.borderless)
+            .help("Refresh now")
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
+        .padding(.bottom, 10)
+    }
+
+    private var controls: some View {
+        HStack(spacing: 16) {
+            ScopeMenu(model: model)
+            UserMenu(model: model)
+            Spacer()
+            Button {
+                model.openWeb()
+            } label: {
+                HStack(spacing: 3) {
+                    Text("Open UCloud")
+                        .font(.system(size: 11, weight: .semibold))
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 8, weight: .bold))
+                }
+                .foregroundStyle(Vibe.blue)
+            }
+            .buttonStyle(.borderless)
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
+    }
+
+    private var notConnected: some View {
+        // Onboarding: the bundled CLI performs the browser login
+        // (`ucloud connect`) — no terminal, no manual token copying.
+        VStack(alignment: .leading, spacing: 11) {
+            if model.connectPhase == .running {
+                HStack(alignment: .top, spacing: 10) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .padding(.top, 2)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Signing in…")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("Finish the login in the browser window that just opened.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Button("Cancel sign-in") { model.cancelConnect() }
+                    .controlSize(.small)
+            } else {
+                Label("Connect to UCloud", systemImage: "person.crop.circle.badge.exclamationmark")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.orange)
+                if case .failed(let message) = model.connectPhase {
+                    Text(message)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text(model.lastError ?? "The monitor needs a UCloud login to follow your jobs.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("A browser window opens for the UCloud login and the app picks up the token automatically — the same login the `ucloud` CLI uses.")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Button {
+                        model.startConnect()
+                    } label: {
+                        Label("Sign in to UCloud", systemImage: "person.badge.key")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .controlSize(.small)
+                    Button("Open UCloud") { model.openWeb() }
+                        .controlSize(.small)
+                }
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func emptyState(_ error: String?) -> some View {
+        VStack(spacing: 8) {
+            Image(systemName: "moon.zzz")
+                .font(.system(size: 26, weight: .light))
+                .foregroundStyle(.secondary)
+            Text(error ?? "No active jobs")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Open UCloud") { model.openWeb() }
+                .controlSize(.small)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        .padding(.bottom, 28)
+    }
+
+    /// Stocks layout: symbols list on the left, big chart + stats on the right.
+    private var twoPane: some View {
+        HStack(spacing: 0) {
+            jobList
+                .frame(width: 216)
+            Rectangle()
+                .fill(Color.primary.opacity(0.10))
+                .frame(width: 1)
+            JobDetailView(model: model)
+                .frame(maxWidth: .infinity)
+        }
+        // Floor only: the detail content defines the real height, so the
+        // window hugs it (no artificial height, no centered floating block).
+        // The small floor keeps the window from jumping between a running
+        // job (tall detail) and a finished one (short detail).
+        .frame(minHeight: 360)
+    }
+
+    private var jobList: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(spacing: 2) {
+                if model.jobs.isEmpty {
+                    // Initial load (or scope switch) — spinner instead of
+                    // a silently empty column.
+                    HStack(spacing: 7) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(model.lastError == nil ? "loading jobs…" : "no jobs")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 48)
+                }
+                ForEach(model.jobs) { row in
+                    ListRowView(
+                        model: model,
+                        row: row,
+                        isSelected: model.featuredJobId == row.id)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 10)
+        }
+    }
+
+    private var footer: some View {
+        HStack(spacing: 12) {
+            IntervalPicker(value: intervalBinding)
+
+            Spacer()
+
+            Button {
+                showSettings = true
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.borderless)
+            .help("Settings")
+
+            Button {
+                NSApp.terminate(nil)
+            } label: {
+                Image(systemName: "power")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.borderless)
+            .help("Quit ucloud-monitor")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
+    }
+
+    private var intervalBinding: Binding<Double> {
+        Binding(
+            get: { model.pollInterval },
+            set: { model.pollInterval = $0 }
+        )
+    }
+}
+
+// MARK: - Settings
+
+private struct SettingsSheet: View {
+    @ObservedObject var model: MonitorModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                Text("Settings")
+                    .font(.system(size: 15, weight: .semibold))
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                Toggle(isOn: $model.autoStopIdleGPUs) {
+                    Text("Auto-stop idle GPU jobs")
+                        .font(.system(size: 12.5, weight: .medium))
+                }
+                Text("Watches GPU machines you started. When a job sits below 5% CPU for 15 minutes it is stopped automatically and you get a notification — no more burning allocation on a forgotten session. Off by default.")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 5) {
+                Toggle(isOn: $model.jobNotifications) {
+                    Text("Notify when my jobs finish")
+                        .font(.system(size: 12.5, weight: .medium))
+                }
+                Text("A macOS notification when one of your jobs succeeds, fails or expires.")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Text("macOS asks for notification permission the first time one of these is turned on. If banners never appear, check System Settings → Notifications → ucloud-monitor.")
+                .font(.system(size: 9.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(22)
+        .frame(width: 340)
+    }
+}
+
+// MARK: - Quiet menus
+
+private struct ScopeMenu: View {
+    @ObservedObject var model: MonitorModel
+
+    var body: some View {
+        Menu {
+            Button("Personal workspace") { model.selectProject(id: nil) }
+            if !model.projects.isEmpty {
+                Divider()
+                Button("Everything (personal + all projects)") { model.selectProject(id: "@all-projects") }
+                Divider()
+                ForEach(model.projects) { project in
+                    Button(project.title ?? project.id) {
+                        model.selectProject(id: project.id)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "square.stack.3d.up")
+                    .font(.system(size: 9.5, weight: .medium))
+                Text(model.selectedProjectTitle)
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 7, weight: .semibold))
+                    .foregroundStyle(Color.primary.opacity(0.55))
+            }
+            .foregroundStyle(Color.primary.opacity(0.72))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+    }
+}
+
+private struct UserMenu: View {
+    @ObservedObject var model: MonitorModel
+
+    var body: some View {
+        Menu {
+            Button("All users") { model.selectUser(.all) }
+            Button("Only me") { model.selectUser(.onlyMe) }
+            if !model.users.isEmpty {
+                Divider()
+                ForEach(model.users, id: \.self) { user in
+                    Button(user) { model.selectUser(.user(user)) }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "person")
+                    .font(.system(size: 9.5, weight: .medium))
+                Text(label)
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 7, weight: .semibold))
+                    .foregroundStyle(Color.primary.opacity(0.55))
+            }
+            .foregroundStyle(Color.primary.opacity(0.72))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+    }
+
+    private var label: String {
+        switch model.userFilter {
+        case .all: return "All users"
+        case .onlyMe: return "Only me"
+        case .user(let name): return name
+        }
+    }
+}
+
+private struct IntervalPicker: View {
+    @Binding var value: Double
+
+    private static let options: [(String, Double)] = [("3s", 3), ("5s", 5), ("15s", 15), ("30s", 30)]
+
+    var body: some View {
+        HStack(spacing: 1) {
+            ForEach(Self.options, id: \.1) { label, seconds in
+                let active = abs(value - seconds) < 0.5
+                Button {
+                    value = seconds
+                } label: {
+                    Text(label)
+                        .font(.system(size: 10, weight: active ? .semibold : .regular))
+                        .foregroundStyle(active ? Color.primary : Color.primary.opacity(0.58))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(active ? Color.primary.opacity(0.16) : .clear)
+                        )
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(Color.primary.opacity(0.08))
+        )
+    }
+}
+
+// MARK: - List row (left pane)
+
+struct ListRowView: View {
+    @ObservedObject var model: MonitorModel
+    let row: JobRow
+    let isSelected: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(Vibe.accent(forState: row.state))
+                .frame(width: 7, height: 7)
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    Text(row.title)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if row.isMine {
+                        Text("you")
+                            .font(.system(size: 7.5, weight: .bold))
+                            .foregroundStyle(.orange)
+                    }
+                }
+                Text(rowSubtitle)
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(Color.primary.opacity(0.62))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            Spacer(minLength: 2)
+            if let left = formatTimeLeft(row.job.status?.expiresAt) {
+                Text(left)
+                    .font(.system(size: 9))
+                    .foregroundStyle(Color.primary.opacity(0.62))
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(isSelected ? Color.primary.opacity(0.09) : .clear)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        // Tap-to-select as a gesture rather than a Button: a Button nested
+        // in another Button's label never receives its own clicks — the row
+        // swallowed them, so the copy icon only ever selected the job.
+        .onTapGesture {
+            if row.isRunning {
+                model.selectFeatured(id: row.id)
+            }
+        }
+    }
+
+    private var rowSubtitle: String {
+        var parts: [String] = []
+        if row.isMine == false, let owner = row.owner {
+            parts.append(owner.split(separator: "#").first.map(String.init) ?? owner)
+        }
+        if let project = row.projectTitle {
+            parts.append(project)
+        }
+        parts.append(row.state.replacingOccurrences(of: "_", with: " ").lowercased())
+        return parts.joined(separator: " · ")
+    }
+}
+
+// MARK: - Detail pane (right) — the Stocks-style chart + stats
+
+struct JobDetailView: View {
+    @ObservedObject var model: MonitorModel
+    @State private var copiedDetailSsh = false
+
+    private var row: JobRow? {
+        if let id = model.featuredJobId, let row = model.jobs.first(where: { $0.id == id }) {
+            return row
+        }
+        return model.jobs.first
+    }
+
+    private var charts: [VizChart] { model.vizCharts }
+
+    var body: some View {
+        if let row = row {
+            // Scroll absorbs whatever the (screen-capped) window can't show:
+            // macOS clamps the popover to the space below the menu bar, so
+            // the generous layout scrolls a little instead of overflowing
+            // into the footer bar.
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 15) {
+                    titleBlock(row)
+                    if row.isRunning {
+                        chartTabs
+                        chartBlock
+                    }
+                    statsGrid(row)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 18)
+                .padding(.bottom, 16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else {
+            Text("Select a job")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    /// The per-job "open ↗" link to the job's properties page.
+    private func openLink(_ row: JobRow) -> some View {
+        Button {
+            if let base = model.environmentURL, let url = URL(string: base + "/app/jobs/properties/" + row.id) {
+                WebOpener.open(url)
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Text("open")
+                    .font(.system(size: 10, weight: .medium))
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 7.5, weight: .semibold))
+            }
+            .foregroundStyle(Color.primary.opacity(0.55))
+        }
+        .buttonStyle(.borderless)
+    }
+
+    private func titleBlock(_ row: JobRow) -> some View {
+        // Two groups with air between: the title row + detail line stay
+        // tight, and the SSH chip sits on its own line below.
+        VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: 4) {
+                // Title on its own line — it always gets the full pane width,
+                // so long names never squeeze the state/time/open metadata
+                // into truncation (the single-line variant did exactly that).
+                Text(row.title)
+                    .font(.system(size: 16, weight: .bold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(row.title)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(row.state.replacingOccurrences(of: "_", with: " ").lowercased())
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(Vibe.accent(forState: row.state))
+                    timeLeftChip(row)
+                    Spacer(minLength: 8)
+                    openLink(row)
+                }
+                Text(detailLine(row))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Color.primary.opacity(0.62))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            if let ssh = row.sshCommand {
+                // The whole command, visible and click-to-copy.
+                Button {
+                    copyToClipboard(ssh)
+                    copiedDetailSsh = true
+                    Task {
+                        try? await Task.sleep(nanoseconds: 1_200_000_000)
+                        copiedDetailSsh = false
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: copiedDetailSsh ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 9, weight: .medium))
+                        Text(ssh)
+                            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .foregroundStyle(copiedDetailSsh ? Vibe.green : Color.primary.opacity(0.72))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(copiedDetailSsh ? Vibe.green.opacity(0.12) : Color.primary.opacity(0.07))
+                    )
+                }
+                .buttonStyle(.borderless)
+                .help("Copy: \(ssh)")
+            }
+        }
+    }
+
+    /// "Time left" chip in the header; orange once under an hour remains.
+    @ViewBuilder
+    private func timeLeftChip(_ row: JobRow) -> some View {
+        if let expiresAt = row.job.status?.expiresAt, expiresAt > 0 {
+            let remaining = expiresAt - Date().timeIntervalSince1970 * 1000
+            if remaining > 0 {
+                HStack(spacing: 3) {
+                    Image(systemName: "clock")
+                        .font(.system(size: 8.5, weight: .medium))
+                    Text(formatTimeLeft(expiresAt) ?? "")
+                        .font(.system(size: 10, weight: .medium))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(remaining < 3_600_000 ? Color.orange : Color.primary.opacity(0.62))
+            } else {
+                Text("expired")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.orange)
+            }
+        }
+    }
+
+    private func detailLine(_ row: JobRow) -> String {
+        var parts: [String] = []
+        if let app = row.job.specification?.application {
+            var appText = app.name ?? ""
+            if let version = app.version { appText += " \(version)" }
+            if !appText.isEmpty { parts.append(appText) }
+        }
+        if let projectTitle = row.projectTitle { parts.append(projectTitle) }
+        if let owner = row.owner {
+            parts.append("by " + (owner.split(separator: "#").first.map(String.init) ?? owner))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private var chartTabs: some View {
+        // Plain HStack of natural-width pills: deterministic single row.
+        // (A LazyVGrid inside the scroll behaved unpredictably and left a
+        // dead band above the chart; icons went too — they cost ~75pt and
+        // forced label truncation.)
+        HStack(spacing: 6) {
+            ForEach(charts) { chart in
+                let isActive = (model.vizSelectedTab ?? charts.first?.tab) == chart.tab
+                Button {
+                    model.vizSelectedTab = chart.tab
+                } label: {
+                    Text(shortTab(chart.tab))
+                        .font(.system(size: 10, weight: isActive ? .semibold : .medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(0.62))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            Capsule().fill(
+                                isActive
+                                    ? Vibe.accent(forTab: chart.tab).opacity(0.26)
+                                    : Color.primary.opacity(0.07))
+                        )
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+    }
+
+    /// Compact tab names so every chart fits without scrolling.
+    private func shortTab(_ tab: String) -> String {
+        let lower = tab.lowercased()
+        if lower.contains("gpu memory") { return "VRAM" }
+        if lower.contains("gpu") { return "GPU" }
+        if lower.contains("cpu") { return "CPU" }
+        if lower.contains("memory") { return "Memory" }
+        if lower.contains("network") { return "Network" }
+        return tab
+    }
+
+    @ViewBuilder
+    private var chartBlock: some View {
+        let active = charts.first(where: { $0.tab == (model.vizSelectedTab ?? charts.first?.tab) })
+            ?? charts.first
+        if charts.isEmpty {
+            HStack(spacing: 7) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(model.vizConnected ? "listening for telemetry…" : "connecting to job stream…")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, minHeight: 90, alignment: .center)
+        } else if let chart = active {
+            StocksChartView(chart: chart)
+        }
+    }
+
+    private func statsGrid(_ row: JobRow) -> some View {
+        let items = statItems(row)
+        return VStack(spacing: 0) {
+            Rectangle().fill(Color.primary.opacity(0.10)).frame(height: 1)
+            LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], alignment: .leading, spacing: 12) {
+                ForEach(items, id: \.label) { item in
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(item.label.uppercased())
+                            .font(.system(size: 8, weight: .semibold))
+                            .tracking(0.9)
+                            .foregroundStyle(Color.primary.opacity(0.62))
+                        Text(item.value)
+                            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(item.accent.map { $0 } ?? Color.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+            }
+            .padding(.top, 14)
+        }
+    }
+
+    private func statItems(_ row: JobRow) -> [(label: String, value: String, accent: Color?)] {
+        var items: [(String, String, Color?)] = []
+
+        // Live numbers from the featured job's telemetry stream.
+        if row.id == model.featuredJobId || (model.featuredJobId == nil && row.isRunning) {
+            for chart in charts {
+                let lower = chart.tab.lowercased()
+                guard let value = chart.current.first ?? nil else { continue }
+
+                if lower.contains("cpu") {
+                    let percent = chart.yMaximum.map { value / $0 * 100 }
+                    let cores = value / 100
+                    let total = chart.yMaximum.map { $0 / 100 }
+                    var text = percent.map { String(format: "%.1f%%", $0) } ?? formatVizValue(value, unit: chart.yUnit)
+                    if let total = total {
+                        text += String(format: "  ·  %.1f of %.0f cores", cores, total)
+                    }
+                    items.append(("cpu", text, Vibe.blue))
+                } else if lower.contains("gpu memory") {
+                    if let total = chart.yMaximum {
+                        items.append(("gpu memory", "\(formatSize(value)) / \(formatSize(total))", Vibe.orange))
+                    } else {
+                        items.append(("gpu memory", formatSize(value), Vibe.orange))
+                    }
+                } else if lower.contains("gpu") {
+                    let percent = chart.yMaximum.map { value / $0 * 100 }
+                    items.append(("gpu", percent.map { String(format: "%.1f%%", $0) } ?? formatVizValue(value, unit: chart.yUnit), Vibe.pink))
+                } else if lower.contains("network") {
+                    let outgoing = chart.current.count > 1 ? (chart.current[1] ?? 0) : 0
+                    items.append(("network", "↓ \(formatSize(value))/s  ↑ \(formatSize(outgoing))/s", Vibe.green))
+                } else if lower.contains("memory") {
+                    if let total = chart.yMaximum {
+                        items.append(("memory", "\(formatSize(value)) / \(formatSize(total))", Vibe.purple))
+                    } else {
+                        items.append(("memory", formatSize(value), Vibe.purple))
+                    }
+                }
+            }
+        } else if let utilization = row.utilization {
+            if let used = utilization.usedCapacity?.cpu, let cap = utilization.capacity?.cpu {
+                items.append(("cpu", String(format: "%.1f%% · %.1f of %.0f cores", used / cap * 100, used, cap), Vibe.blue))
+            }
+            if let used = utilization.usedCapacity?.memory, let cap = utilization.capacity?.memory {
+                items.append(("memory", "\(formatSize(used)) / \(formatSize(cap))", Vibe.purple))
+            }
+            if let used = utilization.usedCapacity?.gpu, let cap = utilization.capacity?.gpu {
+                items.append(("gpu", String(format: "%.1f%%", used / cap * 100), Vibe.pink))
+            }
+        }
+
+        // Always-on metadata.
+        if let startedAt = row.job.status?.startedAt, startedAt > 0 {
+            let date = Date(timeIntervalSince1970: startedAt / 1000)
+            items.append(("started", date.formatted(date: .abbreviated, time: .shortened), nil))
+        }
+        return items
+    }
+}
+
+// MARK: - The Stocks-style chart
+
+struct StocksChartView: View {
+    let chart: VizChart
+
+    private let palette: [Color] = [Vibe.blue, Vibe.pink, Vibe.purple, Vibe.green, Vibe.orange]
+
+    /// Stocks autoscales the y-range to the visible data instead of pinning
+    /// the axis at the hardware maximum (a job idling at 109% of 2400% would
+    /// otherwise be a line glued to the floor).
+    private func effectiveMaximum(_ windows: [[VizPoint]]) -> Double {
+        let dataMax = windows.map { $0.map { $0.v }.max() ?? 0 }.max() ?? 0
+        if let hardMax = chart.yMaximum {
+            let floor = hardMax * 0.04
+            return min(hardMax, max(dataMax * 1.3, floor))
+        }
+        return max(dataMax * 1.25, 1)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            headerValues
+            plot
+        }
+    }
+
+    private var windows: [[VizPoint]] {
+        chart.data.map { Array($0.suffix(200)) }
+    }
+
+    private var headerValues: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            ForEach(Array(chart.series.enumerated()), id: \.offset) { index, series in
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(palette[index % palette.count])
+                        .frame(width: 5, height: 5)
+                    Text(currentValue(index))
+                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                        .foregroundStyle(palette[index % palette.count])
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                    Text(verbatim: shortSeriesLabel(series.name))
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .help(series.name)
+                }
+            }
+            Spacer()
+        }
+    }
+
+    private var plot: some View {
+        let windows = windows
+        let effMax = effectiveMaximum(windows)
+        let effMin = chart.yMinimum ?? 0
+
+        return HStack(alignment: .top, spacing: 0) {
+            GeometryReader { geo in
+                let size = geo.size
+                ZStack {
+                    // Gridlines at 0 / 50 / 100 % of the effective range.
+                    VStack(spacing: 0) {
+                        Rectangle().fill(Color.primary.opacity(0.16)).frame(height: 1)
+                        Spacer(minLength: 0)
+                        Rectangle().fill(Color.primary.opacity(0.09)).frame(height: 1)
+                        Spacer(minLength: 0)
+                        Rectangle().fill(Color.primary.opacity(0.20)).frame(height: 1)
+                    }
+
+                    ForEach(Array(chart.series.enumerated()), id: \.offset) { index, _ in
+                        seriesPaths(index: index, size: size, effMax: effMax, effMin: effMin)
+                    }
+                }
+            }
+            .frame(height: 128)
+
+            // Axis labels aligned with the gridlines.
+            VStack(spacing: 0) {
+                Text(verbatim: axisLabel(effMax))
+                Spacer(minLength: 0)
+                Text(verbatim: axisLabel(effMin + (effMax - effMin) / 2))
+                Spacer(minLength: 0)
+                Text(verbatim: axisLabel(effMin))
+            }
+            .font(.system(size: 8.5, weight: .medium).monospacedDigit())
+            .foregroundStyle(Color.primary.opacity(0.55))
+            .padding(.leading, 5)
+            .frame(width: 52, alignment: .leading)
+            .frame(height: 128)
+        }
+    }
+
+    private func currentValue(_ index: Int) -> String {
+        guard index < chart.current.count, let value = chart.current[index] else { return "—" }
+        return formatVizValue(value, unit: chart.yUnit)
+    }
+
+    private func axisLabel(_ value: Double) -> String {
+        switch chart.yUnit {
+        case 3: return String(format: "%.0f%%", value)
+        case 4: return formatSize(value)
+        case 5: return formatSize(value) + "/s"
+        default: return String(format: "%.0f", value)
+        }
+    }
+
+    @ViewBuilder
+    private func seriesPaths(index: Int, size: CGSize, effMax: Double, effMin: Double) -> some View {
+        let points = normalizedPoints(index: index, size: size, effMax: effMax, effMin: effMin)
+        if points.count > 1 {
+            let color = palette[index % palette.count]
+            Path { path in
+                path.move(to: CGPoint(x: points[0].x, y: size.height))
+                for point in points { path.addLine(to: point) }
+                path.addLine(to: CGPoint(x: points[points.count - 1].x, y: size.height))
+                path.closeSubpath()
+            }
+            .fill(
+                LinearGradient(
+                    colors: [color.opacity(0.25), color.opacity(0.0)],
+                    startPoint: .top, endPoint: .bottom)
+            )
+            Path { path in
+                path.move(to: points[0])
+                for point in points.dropFirst() { path.addLine(to: point) }
+            }
+            .stroke(color, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+            // Live dot at the newest sample.
+            Circle()
+                .fill(color)
+                .frame(width: 3.5, height: 3.5)
+                .shadow(color: color.opacity(0.7), radius: 2.5)
+                .position(points[points.count - 1])
+        }
+    }
+
+    private func normalizedPoints(index: Int, size: CGSize, effMax: Double, effMin: Double) -> [CGPoint] {
+        guard index < chart.data.count else { return [] }
+        let window = Array(chart.data[index].suffix(200))
+        guard !window.isEmpty, size.width > 0, size.height > 0 else { return [] }
+
+        let maximum = max(effMax, effMin + 0.001)
+        let span = maximum - effMin
+
+        let count = max(1, window.count - 1)
+        return window.enumerated().map { position, sample in
+            let x = size.width * CGFloat(position) / CGFloat(count)
+            let fraction = (sample.v - effMin) / span
+            let y = size.height - CGFloat(max(0, min(1, fraction))) * (size.height - 4) - 2
+            return CGPoint(x: x, y: y)
+        }
+    }
+}
+
+// MARK: - Small shared bits
+
+/// Places text on the general pasteboard.
+func copyToClipboard(_ text: String) {
+    let board = NSPasteboard.general
+    board.clearContents()
+    board.setString(text, forType: .string)
+}
+
+struct CapsLabel: View {
+    let text: String
+
+    init(_ text: String) {
+        self.text = text
+    }
+
+    var body: some View {
+        Text(text.uppercased())
+            .font(.system(size: 8, weight: .semibold))
+            .tracking(1.0)
+            .foregroundStyle(Color.primary.opacity(0.62))
+    }
+}
+
+struct Sparkline: View {
+    let values: [Double]
+
+    var body: some View {
+        GeometryReader { geo in
+            let points = normalized(width: geo.size.width, height: geo.size.height)
+            if points.count > 1 {
+                Path { path in
+                    path.move(to: points[0])
+                    for point in points.dropFirst() { path.addLine(to: point) }
+                }
+                .stroke(Vibe.blue, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+            }
+        }
+    }
+
+    private func normalized(width: CGFloat, height: CGFloat) -> [CGPoint] {
+        guard !values.isEmpty else { return [] }
+        let maxValue = max(100, (values.max() ?? 0))
+        guard maxValue > 0, width > 0, height > 0 else { return [] }
+        let step = width / CGFloat(max(1, values.count - 1))
+        return values.enumerated().map { index, value in
+            CGPoint(
+                x: CGFloat(index) * step,
+                y: height - CGFloat(value / maxValue) * height * 0.9 - 1
+            )
+        }
+    }
+}
+
+extension String {
+    func droppingScheme() -> String {
+        replacingOccurrences(of: "https://", with: "")
+            .replacingOccurrences(of: "http://", with: "")
+    }
+}
