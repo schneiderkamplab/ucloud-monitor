@@ -586,7 +586,7 @@ struct LargeWidgetView: View {
 
     var body: some View {
         if let snapshot = snapshot, let job = snapshot.featured {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     Circle()
                         .fill(isJobExpired(job.expiresAt) ? Color.red : stateColor(job.state))
@@ -596,6 +596,11 @@ struct LargeWidgetView: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    // One scope chip that cycles personal → projects → all on
+                    // tap — WidgetKit has no real dropdown menus, so this is
+                    // the widget-native pattern (same as the medium widget).
+                    // The full picker lives in the popover's scope menu.
+                    ProjectChip(label: snapshot.projectLabel)
                     FilterChip(label: snapshot.filterLabel)
                     if let left = timeLeft(job.expiresAt) {
                         Text(left)
@@ -604,10 +609,6 @@ struct LargeWidgetView: View {
                             .lineLimit(1)
                     }
                 }
-
-                // Direct project selection — one chip per scope, current
-                // highlighted (WidgetKit has no real dropdowns).
-                ProjectChipsRow(projects: snapshot.projects)
 
                 if job.state == "RUNNING" {
                     if !snapshot.charts.isEmpty {
@@ -633,11 +634,22 @@ struct LargeWidgetView: View {
                 Divider()
 
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("OTHER JOBS")
-                        .font(.system(size: 7.5, weight: .semibold))
-                        .tracking(1.0)
-                        .foregroundStyle(Color.primary.opacity(0.62))
-                    let others = snapshot.jobs.filter { $0.id != job.id }.prefix(3)
+                    HStack {
+                        Text("OTHER JOBS")
+                            .font(.system(size: 7.5, weight: .semibold))
+                            .tracking(1.0)
+                            .foregroundStyle(Color.primary.opacity(0.62))
+                        Spacer(minLength: 2)
+                        // Two rows fit the large widget's height budget; the
+                        // rest is counted here instead of overflowing.
+                        let hidden = snapshot.jobs.filter { $0.id != job.id }.count - 2
+                        if hidden > 0 {
+                            Text("+\(hidden) more")
+                                .font(.system(size: 8))
+                                .foregroundStyle(Color.primary.opacity(0.5))
+                        }
+                    }
+                    let others = snapshot.jobs.filter { $0.id != job.id }.prefix(2)
                     if others.isEmpty {
                         Text("no other active jobs")
                             .font(.system(size: 9.5))
