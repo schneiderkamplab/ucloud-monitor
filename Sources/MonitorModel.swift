@@ -487,7 +487,8 @@ final class MonitorModel: ObservableObject {
             projectLabel: projectLabel,
             jobs: [],
             charts: widgetCharts,
-            selectedTab: vizSelectedTab)
+            selectedTab: vizSelectedTab,
+            filterIsAll: userFilter == .all)
 
         // Selectable scopes for the widget's chip row: personal, each
         // project (capped), then everything.

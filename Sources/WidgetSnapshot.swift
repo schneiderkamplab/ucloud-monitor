@@ -28,6 +28,10 @@ struct WidgetSnapshot: Codable {
     var charts: [WidgetChartSnapshot] = []
     /// Which chart tab the widget shows — shared with the popover.
     var selectedTab: String?
+    /// True when the user filter is "all": the large widget then shows an
+    /// overview of every listed job instead of one featured job deep dive.
+    /// Optional so snapshots written by older builds still decode.
+    var filterIsAll: Bool? = false
 
     /// The picked job first, then own runs, then running, then start time.
     var featured: WidgetJobSnapshot? {

@@ -585,7 +585,12 @@ struct LargeWidgetView: View {
     let snapshot: WidgetSnapshot?
 
     var body: some View {
-        if let snapshot = snapshot, let job = snapshot.featured {
+        if let snapshot = snapshot, snapshot.filterIsAll == true, !snapshot.jobs.isEmpty {
+            // "All users" filter: an overview of every listed job, not one
+            // featured job — a single deep dive misreads as "this is the
+            // state of the world" when everyone's jobs are in scope.
+            LargeOverviewView(snapshot: snapshot)
+        } else if let snapshot = snapshot, let job = snapshot.featured {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     Circle()
@@ -704,6 +709,125 @@ struct LargeWidgetView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+/// "All users" overview: one compact row per listed job — state dot, title,
+/// owner, time left and the two headline utilization numbers — instead of the
+/// single featured-job deep dive. Tapping a row opens that job in the
+/// popover; the chips keep their cycle behavior (tap the "all" chip to switch
+/// to a specific view, which returns to the featured-job layout).
+struct LargeOverviewView: View {
+    let snapshot: WidgetSnapshot
+
+    private var runningCount: Int {
+        snapshot.jobs.filter { $0.state == "RUNNING" }.count
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(runningCount > 0 ? "\(runningCount) running" : "\(snapshot.jobs.count) jobs")
+                    .font(.system(size: 14, weight: .semibold))
+                    .lineLimit(1)
+                Spacer(minLength: 6)
+                ProjectChip(label: snapshot.projectLabel)
+                FilterChip(label: snapshot.filterLabel)
+            }
+            let rows = snapshot.jobs.prefix(6)
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(Array(rows), id: \.id) { job in
+                    JobOverviewRow(job: job)
+                }
+                let hidden = snapshot.jobs.count - rows.count
+                if hidden > 0 {
+                    Text("+\(hidden) more")
+                        .font(.system(size: 9))
+                        .foregroundStyle(Color.primary.opacity(0.5))
+                        .padding(.leading, 12)
+                }
+            }
+            .frame(maxHeight: .infinity, alignment: .top)
+            // Anchors the bottom edge so few jobs don't leave the widget
+            // feeling half-drawn.
+            HStack(spacing: 4) {
+                let owners = Set(snapshot.jobs.compactMap { $0.owner }).count
+                Text(owners > 0 ? "\(owners) owners" : "your jobs")
+                Text("·")
+                Text("updated " + Self.timeFormatter.string(from: Date(timeIntervalSince1970: snapshot.updatedAt)))
+            }
+            .font(.system(size: 8.5))
+            .foregroundStyle(Color.primary.opacity(0.5))
+        }
+    }
+
+    private static let timeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
+}
+
+private struct JobOverviewRow: View {
+    let job: WidgetJobSnapshot
+
+    var body: some View {
+        Link(destination: jobSelectURL(job)) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(isJobExpired(job.expiresAt) ? Color.red : stateColor(job.state))
+                        .frame(width: 7, height: 7)
+                    Text(job.title)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 6)
+                    if isJobExpired(job.expiresAt) {
+                        Text("expired")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(Color.red)
+                    } else if let left = timeLeft(job.expiresAt) {
+                        Text(left)
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(Color.primary.opacity(0.62))
+                            .monospacedDigit()
+                    } else if job.state == "IN_QUEUE" {
+                        Text("queued")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(Color.primary.opacity(0.5))
+                    }
+                }
+                HStack(spacing: 5) {
+                    if let owner = ownerLine(job) {
+                        Text(owner)
+                            .font(.system(size: 9))
+                            .foregroundStyle(Color.primary.opacity(0.6))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    Spacer(minLength: 6)
+                    if let cpu = job.cpuPercent {
+                        metric("CPU", cpu, color: .blue)
+                    }
+                    if let gpu = job.gpuPercent {
+                        metric("GPU", gpu, color: .pink)
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    private func metric(_ label: String, _ value: Double, color: Color) -> some View {
+        HStack(spacing: 2.5) {
+            Text(label)
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(color.opacity(0.8))
+            Text(String(format: "%.0f%%", value))
+                .font(.system(size: 9, weight: .semibold, design: .rounded).monospacedDigit())
+                .foregroundStyle(color)
         }
     }
 }
