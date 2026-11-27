@@ -105,29 +105,27 @@ live without restarting the app.
 ```
 
 When a **Developer ID Application** certificate and a notarytool credential
-profile (`ucloud-notary`) are configured, the app and dmg are signed with
-hardened runtime, notarized and stapled; otherwise the script falls back to
-the development identity and Gatekeeper steps in on first launch on another
-Mac (see the next section). Building the
-embedded onboarding CLI expects a UCloud monorepo checkout containing the
-`cli-web-login` ref next to this folder — see `CLI_REF` in `build.sh`.
-Without it the app still builds, but first-run sign-in is absent.
+profile (`ucloud-notary`) are configured, release.sh signs with hardened
+runtime, notarizes and staples — see the next section. Otherwise it falls
+back to the development identity and Gatekeeper steps in on first launch on
+another Mac. Building the embedded onboarding CLI expects a UCloud monorepo
+checkout containing the `cli-web-login` ref next to this folder — see
+`CLI_REF` in `build.sh`. Without it the app still builds, but first-run
+sign-in is absent.
 
-### First launch without notarization (Gatekeeper)
+### Signing & notarization
 
-The shipped release is development-signed, so macOS blocks it once with
-**"ucloud-monitor" Not Opened — Apple could not verify…** when opened from
-a download:
-
-- **macOS 15 (Sequoia) or newer**: click **Done** (the app is kept — ignore
-  "Move to Bin"), then open **System Settings → Privacy & Security**, scroll
-  to **Security**, click **Open Anyway**, authenticate, and click **Open**.
-- **macOS 14 or earlier**: right-click the app → **Open** (once).
-- Terminal alternative, works everywhere:
+- **Configured (release path)**: the dmg is Developer ID-signed, notarized
+  and stapled — first launch is clean on any Mac, no security dialogs. The
+  notary profile is a one-time setup:
+  `xcrun notarytool store-credentials ucloud-notary`
+  (prompts for Apple ID, team ID and an app-specific password from
+  account.apple.com → App-Specific Passwords).
+- **Fallback (development identity)**: macOS blocks the first launch once
+  with **"Apple could not verify…"**: on macOS 15+ click **Done**, then
+  System Settings → Privacy & Security → **Open Anyway**; on macOS 14,
+  right-click → **Open**. Terminal alternative:
   `xattr -dr com.apple.quarantine /Applications/ucloud-monitor.app`
-
-Once approved, it launches normally forever after (until an update replaces
-the binary).
 
 ## Files
 
