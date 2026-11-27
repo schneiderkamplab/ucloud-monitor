@@ -1,0 +1,52 @@
+name: Bug report
+description: Something in uCloud Monitor is broken, wrong or looks off
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report! A screenshot plus the two version numbers below make these much faster to fix.
+
+        Tip for live logs: quit the app, then run
+        `/Applications/ucloud-monitor.app/Contents/MacOS/ucloud-monitor`
+        from Terminal — log lines print there while you reproduce the problem.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where does it happen?
+      options:
+        - Menu-bar popover
+        - Desktop / Notification Center widget
+        - Notifications
+        - Extending a job (+ time)
+        - First launch / sign-in
+        - Install (.dmg)
+        - Other / not sure
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you expect to happen instead? Steps to reproduce are gold.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: uCloud Monitor version
+      description: Popover gear → About, or Finder → select the app → ⌘I.
+      placeholder: "0.2.0"
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      placeholder: "macOS 15.2 (Sequoia)"
+    validations:
+      required: true
+  - type: textarea
+    id: extras
+    attributes:
+      label: Screenshots, log lines, anything else
