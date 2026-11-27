@@ -107,10 +107,27 @@ live without restarting the app.
 When a **Developer ID Application** certificate and a notarytool credential
 profile (`ucloud-notary`) are configured, the app and dmg are signed with
 hardened runtime, notarized and stapled; otherwise the script falls back to
-the development identity (recipients right-click → Open once). Building the
+the development identity and Gatekeeper steps in on first launch on another
+Mac (see the next section). Building the
 embedded onboarding CLI expects a UCloud monorepo checkout containing the
 `cli-web-login` ref next to this folder — see `CLI_REF` in `build.sh`.
 Without it the app still builds, but first-run sign-in is absent.
+
+### First launch without notarization (Gatekeeper)
+
+The shipped release is development-signed, so macOS blocks it once with
+**"ucloud-monitor" Not Opened — Apple could not verify…** when opened from
+a download:
+
+- **macOS 15 (Sequoia) or newer**: click **Done** (the app is kept — ignore
+  "Move to Bin"), then open **System Settings → Privacy & Security**, scroll
+  to **Security**, click **Open Anyway**, authenticate, and click **Open**.
+- **macOS 14 or earlier**: right-click the app → **Open** (once).
+- Terminal alternative, works everywhere:
+  `xattr -dr com.apple.quarantine /Applications/ucloud-monitor.app`
+
+Once approved, it launches normally forever after (until an update replaces
+the binary).
 
 ## Files
 
