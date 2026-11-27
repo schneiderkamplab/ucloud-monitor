@@ -570,6 +570,23 @@ struct MediumWidgetView: View {
             }
             // No .widgetURL (same macOS interception issue as the large
             // widget) — the Links handle every interaction.
+        } else if let snapshot = snapshot {
+            // Same rule as the large widget: keep the chips visible in the
+            // empty state, so cycling can never strand the user.
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 5) {
+                    Text("No active jobs")
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    ProjectChip(label: snapshot.projectLabel)
+                    FilterChip(label: snapshot.filterLabel)
+                }
+                Text("Nothing running in this scope — tap a chip to switch views.")
+                    .font(.system(size: 9))
+                    .foregroundStyle(Color.primary.opacity(0.55))
+                Spacer(minLength: 0)
+            }
         } else {
             Text("No active jobs")
                 .font(.system(size: 11))
@@ -704,6 +721,24 @@ struct LargeWidgetView: View {
             // NOTE: no .widgetURL here — on macOS it intercepts every tap and
             // swallows the pill/row/chip Links. All interaction goes through
             // the Links.
+        } else if let snapshot = snapshot {
+            // The current scope/filter has no jobs — but the chips must stay
+            // visible: otherwise cycling can strand the user here with no
+            // way back from the widget itself.
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text("No active jobs")
+                        .font(.system(size: 14, weight: .semibold))
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    ProjectChip(label: snapshot.projectLabel)
+                    FilterChip(label: snapshot.filterLabel)
+                }
+                Text("Nothing running in this scope — tap the scope or people chip to switch views.")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(Color.primary.opacity(0.55))
+                Spacer(minLength: 0)
+            }
         } else {
             Text("No active jobs")
                 .font(.system(size: 11))
