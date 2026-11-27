@@ -609,6 +609,15 @@ struct LargeWidgetView: View {
                             .lineLimit(1)
                     }
                 }
+                // Whose job this is — right under the title, like the
+                // popover's detail line ("terminal-ubuntu · by Federico…").
+                if let ownerLine = ownerLine(job) {
+                    Text(ownerLine)
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(Color.primary.opacity(0.6))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
 
                 if job.state == "RUNNING" {
                     if !snapshot.charts.isEmpty {
@@ -703,11 +712,14 @@ struct LargeWidgetView: View {
 
 /// Tappable chip that cycles the user filter (all → me → each user).
 /// The label comes from the snapshot; the tap asks the app to advance it.
+/// A specific filter ("me" or a username) tints the chip, so the current
+/// viewing context reads at a glance; "all" stays neutral.
 struct FilterChip: View {
     let label: String?
 
     var body: some View {
         if let label = label {
+            let active = label != "all"
             Link(destination: URL(string: "ucloud-monitor://filter/cycle")!) {
                 HStack(spacing: 3) {
                     Image(systemName: "person.2")
@@ -718,10 +730,10 @@ struct FilterChip: View {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 5.5, weight: .bold))
                 }
-                .foregroundStyle(.primary.opacity(0.75))
+                .foregroundStyle(active ? Color.blue : .primary.opacity(0.75))
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2.5)
-                .background(Capsule().fill(Color.primary.opacity(0.08)))
+                .background(Capsule().fill(active ? Color.blue.opacity(0.18) : Color.primary.opacity(0.08)))
             }
         }
     }
@@ -802,6 +814,15 @@ private func stateColor(_ state: String) -> Color {
     case "IN_QUEUE": return .orange
     default: return .gray
     }
+}
+
+/// "by MariusOrtega" / "your job" — the owner line under the widget title,
+/// so it's always obvious whose job is on display.
+private func ownerLine(_ job: WidgetJobSnapshot) -> String? {
+    if job.isMine { return "your job" }
+    guard let owner = job.owner, !owner.isEmpty else { return nil }
+    let short = owner.split(separator: "#").first.map(String.init) ?? owner
+    return "by " + short
 }
 
 private func formatGib(_ bytes: Double) -> String {
