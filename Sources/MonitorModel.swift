@@ -1264,6 +1264,10 @@ final class MonitorModel: ObservableObject {
         } catch {
             return "Couldn't update ~/.ssh/config: \(error.localizedDescription)"
         }
+        // Best effort: the bare host name may not be in known_hosts at all
+        // (UCloud hands out one port-suffixed entry per job), which would
+        // make Remote-SSH stop on an unanswerable authenticity prompt.
+        try? Self.seedKnownHostsAlias(host: host)
         guard let code = Self.locateCodeCLI() else {
             return "VS Code not found — install it, or its “code” shell command"
         }
@@ -1358,6 +1362,14 @@ final class MonitorModel: ObservableObject {
             if !body.contains(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("User ") }) {
                 fill.append("  User " + user)
             }
+            // Verify against the bare host name, not `[host]:<port>`: a new
+            // port on every job would otherwise mean a new "authenticity
+            // can't be established" prompt that VS Code's askpass flow
+            // chokes on. The key is the same one already trusted under all
+            // the port-suffixed names.
+            if !body.contains(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("HostKeyAlias ") }) {
+                fill.append("  HostKeyAlias " + host)
+            }
             if !fill.isEmpty {
                 entry.insert(contentsOf: fill, at: 1)
             }
@@ -1368,6 +1380,7 @@ final class MonitorModel: ObservableObject {
                 "Host ucloud",
                 "  HostName " + host,
                 "  User " + user,
+                "  HostKeyAlias " + host,
             ]
             if let port { block.append("  Port " + port) }
             block.append("# end ucloud-monitor: ucloud")
@@ -1379,13 +1392,56 @@ final class MonitorModel: ObservableObject {
 
         var text = lines.joined(separator: "\n")
         if !text.isEmpty && !text.hasSuffix("\n") { text += "\n" }
-        try text.write(to: config, atomically: true, encoding: .utf8)
-        // An atomic write renames a fresh file over the old one, so the
-        // permissions must be re-applied: keep the existing ones, or start
-        // a new file at the 0600 ssh expects.
-        try fm.setAttributes(
-            [.posixPermissions: oldPermissions ?? 0o600],
-            ofItemAtPath: config.path)
+        try Self.writeAtomically(text, to: config, oldPermissions: oldPermissions)
+    }
+
+    /// Makes `host` (bare, no port) a trusted name in ~/.ssh/known_hosts by
+    /// copying the key payloads already trusted for its port-suffixed
+    /// entries — UCloud announces a new port per job, and Remote-SSH cannot
+    /// answer the "authenticity can't be established" prompt the way a
+    /// terminal can. Cryptographically this adds no trust: it's the same
+    /// host key the user has been accepting under one port after another.
+    private static func seedKnownHostsAlias(host: String) throws {
+        let fm = FileManager.default
+        let knownHosts = fm.homeDirectoryForCurrentUser.appendingPathComponent(".ssh/known_hosts")
+        var lines = ((try? String(contentsOf: knownHosts, encoding: .utf8)) ?? "")
+            .components(separatedBy: "\n")
+        // Already trusted under the bare name? (also covers markers such as
+        // `@cert-authority host …`)
+        if lines.contains(where: { line in
+            let first = line.split(separator: " ", omittingEmptySubsequences: true).first.map(String.init) ?? ""
+            return first == host || first.split(separator: ",").map(String.init).contains(host)
+        }) {
+            return
+        }
+        let bracketed = "[\(host)]:"
+        var payloads: [String] = []
+        for line in lines {
+            let fields = line.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+            guard fields.count > 1 else { continue }
+            let names = fields[0].split(separator: ",").map(String.init)
+            let matches = names.contains { $0 == host || $0.hasPrefix(bracketed) }
+            guard matches else { continue }
+            let payload = fields.dropFirst().joined(separator: " ")
+            if !payloads.contains(payload) { payloads.append(payload) }
+        }
+        guard !payloads.isEmpty else { return }  // nothing trusted yet — the first manual connect seeds it
+        for payload in payloads {
+            lines.append(host + " " + payload)
+        }
+        var text = lines.joined(separator: "\n")
+        if !text.isEmpty && !text.hasSuffix("\n") { text += "\n" }
+        let oldPermissions = ((try? fm.attributesOfItem(atPath: knownHosts.path))?[.posixPermissions] as? NSNumber)?.uint32Value
+        try Self.writeAtomically(text, to: knownHosts, oldPermissions: oldPermissions)
+    }
+
+    /// Atomic replace that keeps the file's permissions (an atomic write
+    /// renames a fresh file over the old one, losing them). Files created
+    /// fresh start at 0600, which is what ~/.ssh files should be.
+    private static func writeAtomically(_ text: String, to url: URL, oldPermissions: UInt32?) throws {
+        try text.write(to: url, atomically: true, encoding: .utf8)
+        try? FileManager.default.setAttributes(
+            [.posixPermissions: oldPermissions ?? 0o600], ofItemAtPath: url.path)
     }
 
     /// The `code` CLI: PATH first, then the usual app bundles. Returns a
