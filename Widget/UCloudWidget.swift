@@ -18,10 +18,20 @@ struct SnapshotProvider: TimelineProvider {
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<SnapshotEntry>) -> Void) {
-        // The host app pushes fresh snapshots and calls reloadTimelines; this
-        // policy is only the safety net when the app is not running.
-        let entry = SnapshotEntry(date: Date(), snapshot: SnapshotStore.load())
-        completion(Timeline(entries: [entry], policy: .after(Date().addingTimeInterval(180))))
+        // The host app pushes fresh snapshots and calls reloadTimelines —
+        // those are the budget-limited updates. The extra minute-spaced
+        // entries ride on top for free: WidgetKit swaps timeline entries
+        // locally without spending budget, which keeps the countdown chips
+        // ("2h 14m left") and the expired flag ticking between reloads.
+        let snapshot = SnapshotStore.load()
+        let start = Date()
+        let span = 40
+        let entries = (0...span).map { step in
+            SnapshotEntry(date: start.addingTimeInterval(Double(step) * 60), snapshot: snapshot)
+        }
+        // Safety net when the app is not running (it can't fetch anyway —
+        // entries would only get staler).
+        completion(Timeline(entries: entries, policy: .after(start.addingTimeInterval(Double(span + 1) * 60))))
     }
 
     private var sample: WidgetSnapshot {

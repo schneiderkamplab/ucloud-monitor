@@ -837,9 +837,12 @@ final class MonitorModel: ObservableObject {
     }
 
     private func nudgeWidgetKit() {
-        // WidgetKit coalesces aggressively; ask at most every ~12s.
+        // WidgetKit coalesces and budgets reloads on its own, so asking
+        // more often than this is pointless — but our own throttle should
+        // stay near the system's floor (~5 s while the widget is visible)
+        // rather than stacking 12 s of our own on top of it.
         let now = Date()
-        guard now.timeIntervalSince(lastWidgetReload) >= 12 else { return }
+        guard now.timeIntervalSince(lastWidgetReload) >= 5 else { return }
         lastWidgetReload = now
         WidgetCenter.shared.reloadTimelines(ofKind: "UCloudJobs")
     }

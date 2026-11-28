@@ -76,7 +76,11 @@ detection works on production even though `retrieveUtilization` does not.
   metrics for the featured job plus the other running jobs, styled after the
   stock Notification-Centre widgets (glass, big hero number, colored-dot
   rows, mini bar chart). Add it from Notification Center → Edit Widgets, or
-  right-click the desktop → Edit Widgets.
+  right-click the desktop → Edit Widgets. Freshness: the app asks WidgetKit
+  to reload after every poll (≥5 s apart) and pre-schedules a minute-spaced
+  entry timeline so the countdown chips tick between reloads — but WidgetKit
+  still applies its own energy budget, so chart numbers land within seconds,
+  not instantly.
 - UCloud links open in Chrome/Chromium when installed, leaving Safari as the
   system default.
 - **Finish notifications** (native banners when a job finishes — opt-in) and
