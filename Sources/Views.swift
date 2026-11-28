@@ -973,7 +973,7 @@ struct JobDetailView: View {
                         HStack(spacing: 4) {
                             Image(systemName: copiedDetailSsh ? "checkmark" : "doc.on.doc")
                                 .font(.system(size: 9, weight: .medium))
-                            Text(ssh)
+                            Text(sshDisplay(ssh))
                                 .font(.system(size: 9.5, weight: .medium, design: .monospaced))
                                 .lineLimit(1)
                                 .truncationMode(.middle)
@@ -1394,6 +1394,20 @@ struct StocksChartView: View {
 // MARK: - Small shared bits
 
 /// Places text on the general pasteboard.
+/// `ssh ucloud@ssh.cloud.sdu.dk -p 6948` → `ucloud@ssh.cloud.sdu.dk:6948` —
+/// the pill's label drops the syntax padding (the `ssh` prefix and `-p`
+/// flag) so the whole endpoint fits without truncating the hostname. The
+/// copy button and tooltip still carry the full, ready-to-run command.
+func sshDisplay(_ command: String) -> String {
+    var rest = command.hasPrefix("ssh ") ? String(command.dropFirst(4)) : command
+    rest = rest.trimmingCharacters(in: .whitespaces)
+    guard let range = rest.range(of: " -p ") else { return command }
+    let target = String(rest[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+    let port = String(rest[range.upperBound...]).trimmingCharacters(in: .whitespaces)
+    guard !target.isEmpty, !port.isEmpty, !port.contains(" ") else { return command }
+    return "\(target):\(port)"
+}
+
 func copyToClipboard(_ text: String) {
     let board = NSPasteboard.general
     board.clearContents()
