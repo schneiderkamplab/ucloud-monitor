@@ -60,6 +60,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if ProcessInfo.processInfo.arguments.contains("--debug-popover") {
             popover.behavior = .applicationDefined
         }
+        // QA hooks: which sheet the popover auto-opens for a screenshot.
+        if ProcessInfo.processInfo.arguments.contains("--debug-settings") {
+            model.debugOpenSheet = "settings"
+        }
+        if ProcessInfo.processInfo.arguments.contains("--debug-status") {
+            model.debugOpenSheet = "status"
+        }
         popover.contentSize = NSSize(width: 530, height: 520)
         popover.contentViewController = NSHostingController(rootView: PopoverView(model: model))
 

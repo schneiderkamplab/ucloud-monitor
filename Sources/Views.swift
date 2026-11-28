@@ -89,6 +89,7 @@ enum Vibe {
 struct PopoverView: View {
     @ObservedObject var model: MonitorModel
     @State private var showSettings = false
+    @State private var showStatus = false
 
     var body: some View {
         ZStack {
@@ -116,6 +117,9 @@ struct PopoverView: View {
 
                 Rectangle().fill(Color.primary.opacity(0.10)).frame(height: 1)
                 footer
+                    .sheet(isPresented: $showStatus) {
+                        StatusSheet(model: model)
+                    }
             }
             RoundedRectangle(cornerRadius: 0)
                 .strokeBorder(
@@ -127,6 +131,10 @@ struct PopoverView: View {
         .frame(width: 530)
         .frame(maxHeight: 700)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .onAppear {
+            if model.debugOpenSheet == "settings" { showSettings = true }
+            if model.debugOpenSheet == "status" { showStatus = true }
+        }
         .sheet(isPresented: $showSettings) {
             SettingsSheet(model: model)
         }
@@ -312,6 +320,28 @@ struct PopoverView: View {
 
     private var footer: some View {
         HStack(spacing: 12) {
+            // status.cloud.sdu.dk at a glance — the dot carries the level,
+            // the text the most pressing thing. Click for the full list.
+            Button {
+                showStatus = true
+            } label: {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(StatusPalette.color(model.statusPage?.headline().level ?? ""))
+                        .frame(width: 7, height: 7)
+                    Text(model.statusPage?.headline().text ?? "Status…")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 180, alignment: .leading)
+                }
+                .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.borderless)
+            .help(model.statusPage.map {
+                "status.cloud.sdu.dk — \($0.banner) (checked \(Date(timeIntervalSince1970: $0.fetchedAt), style: .relative))"
+            } ?? "status.cloud.sdu.dk")
+
             IntervalPicker(value: intervalBinding)
 
             Spacer()
@@ -348,11 +378,135 @@ struct PopoverView: View {
     }
 }
 
+// MARK: - Status page
+
+/// Semantic colors for the status page's green/yellow/red levels.
+enum StatusPalette {
+    static func color(_ level: String) -> Color {
+        switch level {
+        case "green": return .green
+        case "yellow": return .yellow
+        case "orange": return .orange
+        case "red": return .red
+        default: return .gray
+        }
+    }
+}
+
+/// What the eScience status page currently says — the detail behind the
+/// footer pill: overall banner, per-service levels, ongoing incidents and
+/// upcoming maintenance.
+private struct StatusSheet: View {
+    @ObservedObject var model: MonitorModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("UCloud status")
+                    .font(.system(size: 15, weight: .semibold))
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+
+            if let snapshot = model.statusPage {
+                let headline = snapshot.headline()
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Circle()
+                        .fill(StatusPalette.color(headline.level))
+                        .frame(width: 9, height: 9)
+                    Text(headline.text)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(snapshot.services, id: \.name) { service in
+                        HStack(spacing: 7) {
+                            Circle()
+                                .fill(StatusPalette.color(service.level))
+                                .frame(width: 7, height: 7)
+                            Text(service.name)
+                                .font(.system(size: 11.5))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer()
+                            Text(service.state)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                if !snapshot.ongoing.isEmpty {
+                    eventList("Ongoing", snapshot.ongoing)
+                }
+                if !snapshot.upcoming.isEmpty {
+                    eventList("Upcoming", snapshot.upcoming)
+                }
+
+                HStack {
+                    Text("status.cloud.sdu.dk · checked \(Date(timeIntervalSince1970: snapshot.fetchedAt), style: .relative)")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Open status page") {
+                        WebOpener.open(StatusPage.url)
+                    }
+                    .font(.system(size: 10.5))
+                    .buttonStyle(.borderless)
+                }
+            } else {
+                Text("status.cloud.sdu.dk could not be read. The app checks it every few minutes while it runs and shows the current state here.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(22)
+        .frame(width: 390)
+    }
+
+    private func eventList(_ title: String, _ events: [StatusEvent]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+            ForEach(events, id: \.self) { event in
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Circle()
+                            .fill(StatusPalette.color(StatusSnapshot.levelForSeverity(event.severity)))
+                            .frame(width: 7, height: 7)
+                        Text(event.title)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .lineLimit(2)
+                    }
+                    Text(event.period)
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                    if !event.summary.isEmpty {
+                        Text(event.summary)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(4)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+    }
+}
+
 // MARK: - Settings
 
 private struct SettingsSheet: View {
     @ObservedObject var model: MonitorModel
     @Environment(\.dismiss) private var dismiss
+
+    /// Idle-minute choices for the auto-stop rules — 0 is the explicit Off.
+    static let minuteChoices = [5, 10, 15, 30, 60]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -364,12 +518,39 @@ private struct SettingsSheet: View {
                     .keyboardShortcut(.defaultAction)
             }
 
-            VStack(alignment: .leading, spacing: 5) {
-                Toggle(isOn: $model.autoStopIdleGPUs) {
-                    Text("Auto-stop idle GPU jobs")
-                        .font(.system(size: 12.5, weight: .medium))
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Auto-stop idle jobs")
+                    .font(.system(size: 12.5, weight: .medium))
+
+                HStack(spacing: 8) {
+                    Text("GPU jobs idle for")
+                        .font(.system(size: 11.5))
+                    Spacer()
+                    Picker("", selection: $model.autoStopGpuMinutes) {
+                        Text("Off").tag(0)
+                        ForEach(Self.minuteChoices, id: \.self) { minutes in
+                            Text("\(minutes) min").tag(minutes)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 108)
                 }
-                Text("Watches GPU machines you started. When a job sits below 5% CPU for 15 minutes it is stopped automatically and you get a notification — no more burning allocation on a forgotten session. Off by default.")
+
+                HStack(spacing: 8) {
+                    Text("CPU jobs idle for")
+                        .font(.system(size: 11.5))
+                    Spacer()
+                    Picker("", selection: $model.autoStopCpuMinutes) {
+                        Text("Off").tag(0)
+                        ForEach(Self.minuteChoices, id: \.self) { minutes in
+                            Text("\(minutes) min").tag(minutes)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 108)
+                }
+
+                Text("Watches jobs you started. A job counts as idle while it stays below 5% of its allocated cores — on GPU machines the GPU must be quiet too. When a rule's timer runs out the job is stopped and you get a notification. GPU and CPU are separate rules; either, both or neither can be on.")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

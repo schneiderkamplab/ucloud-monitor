@@ -150,6 +150,32 @@ enum DemoData {
         jobs.first(where: { $0.id == jobId })
     }
 
+    // MARK: Status page fixture
+    //
+    // All green plus one upcoming maintenance window — the honest-looking
+    // state the README screenshots show.
+
+    static func statusSnapshot(now: Double) -> StatusSnapshot {
+        StatusSnapshot(
+            banner: "All systems are operational",
+            bannerLevel: "green",
+            services: [
+                StatusService(name: "UCloud: DeiC Interactive HPC", level: "green", state: "Operational"),
+                StatusService(name: "— Provider: Bitten", level: "green", state: "Operational"),
+                StatusService(name: "— Provider: Odense", level: "green", state: "Operational"),
+                StatusService(name: "Hippo: Local Slurm Cluster", level: "green", state: "Operational"),
+            ],
+            ongoing: [],
+            upcoming: [
+                StatusEvent(
+                    title: "Scheduled maintenance of the Bitten interconnect",
+                    severity: 5,
+                    period: "Dec 3, 09:00",
+                    summary: "Core networking equipment is being updated; brief outages of a few minutes are possible."),
+            ],
+            fetchedAt: now)
+    }
+
     // MARK: Model construction
 
     private static let gib = 1_073_741_824.0

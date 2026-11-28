@@ -28,6 +28,14 @@ built-in demo mode that serves a fabricated fleet of jobs, projects and
 telemetry (no network access, no real users), so the pictures show the app,
 not anyone's actual workloads.
 
+The popover footer carries a live pill for status.cloud.sdu.dk; settings and
+the full status overview open as sheets from it:
+
+<p>
+  <img src="docs/screenshots/settings.png" width="330" alt="Settings — auto-stop rules per machine type">
+  <img src="docs/screenshots/status.png" width="330" alt="Status page overview sheet">
+</p>
+
 It is deliberately built on the same mechanisms as the UCloud platform
 (web client, provider integration, CLI):
 
@@ -44,6 +52,9 @@ Key insight that makes the charts possible: the web app's utilization tab is
 production cloud.sdu.dk — it returns 404). The data streams over the
 `jobs.follow` WebSocket as `ucviz` widget packets, emitted roughly every
 0.3 s. `Sources/VizStream.swift` is a Swift port of exactly that client.
+The auto-stop guard eats from the same dish: a second follow stream rotates
+across your own running jobs (one at a time, ~45 s dwell), so idle
+detection works on production even though `retrieveUtilization` does not.
 
 ## What it shows
 
@@ -64,8 +75,19 @@ production cloud.sdu.dk — it returns 404). The data streams over the
 - UCloud links open in Chrome/Chromium when installed, leaving Safari as the
   system default.
 - **Finish notifications** (native banners when a job finishes — opt-in) and
-  **auto-stop of idle GPUs** (opt-in, off by default): a GPU job that has used
-  ≤ 5 % CPU for 15 minutes is stopped through the API, releasing the allocation.
+  **auto-stop of idle jobs** (opt-in, off by default): two independent
+  rules — one for GPU machines, one for CPU machines — each with its own
+  idle-minutes choice (5 / 10 / 15 / 30 / 60, or an explicit **Off**) in
+  Settings. A job counts as idle while it stays below 5 % of its allocated
+  cores; on GPU machines the GPU must be quiet too. When a rule's timer
+  runs out the job is stopped through the API, releasing the allocation.
+- **status.cloud.sdu.dk watching**: the eScience status page is fetched and
+  parsed every few minutes (it is hand-rolled HTML — no API). A pill in the
+  popover footer always shows the current state; clicking it opens the full
+  list — per-service levels, ongoing incidents, upcoming maintenance. The
+  menu-bar label grows a ⚠ while something is wrong, and a native
+  notification fires whenever the page's structural state changes (an
+  incident opening, a service degrading, recovery).
 - **Guided first-run sign-in** through a bundled UCloud CLI build
   (`connect --web`). The app stores no credentials of its own — it reads the
   CLI's `~/.config/ucloud/config.yaml` on every poll.
@@ -124,7 +146,9 @@ QA/demo flags: `--demo` runs the whole app — popover, widget, menu bar — on 
 fabricated fleet of jobs, projects and live telemetry, touching no network
 and persisting nothing (`--demo-filter=me|all|<name>` and
 `--demo-select=<job id>` preset the view); `--debug-popover` opens the
-popover by itself a few seconds after launch.
+popover by itself a few seconds after launch, and `--debug-settings` /
+`--debug-status` additionally auto-open the Settings / status sheet for
+screenshots.
 
 ### Distributable .dmg
 
@@ -146,6 +170,7 @@ Without it the app still builds, but first-run sign-in is absent.
 - `Sources/ApiClient.swift` — refresh + bearer auth, `jobs.browse`, `projects.v2.browse`, `jobs.retrieveUtilization` (fallback)
 - `Sources/VizStream.swift` — `jobs.follow` WebSocket client + ucviz widget-packet parser (port of `JobViz/StreamProcessor.ts`)
 - `Sources/MonitorModel.swift` — polling loop, project/user scoping, featured-job stream lifecycle, own-runs-first sorting, snapshot publishing
+- `Sources/StatusPage.swift` — status.cloud.sdu.dk fetch/parse (hand-rolled HTML), change digest + notification wording
 - `Sources/DemoData.swift` — `--demo` mode: a fabricated fleet of jobs,
   projects and telemetry (no network, nothing persisted) for screenshots
   and UI QA

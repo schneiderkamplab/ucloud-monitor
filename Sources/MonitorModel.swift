@@ -137,6 +137,13 @@ final class MonitorModel: ObservableObject {
     @Published var environmentURL: String?
     @Published var username: String?
     @Published var needsRelogin = false
+    /// Parsed state of status.cloud.sdu.dk — nil until the first fetch
+    /// (or until the page becomes unrecognizable).
+    @Published private(set) var statusPage: StatusSnapshot?
+    /// QA hook (`--debug-settings` / `--debug-status`, pairs with
+    /// `--debug-popover`): the popover opens this sheet by itself after
+    /// appearing, so its look can be screenshotted without a click.
+    @Published var debugOpenSheet: String?
 
     /// Onboarding: the bundled `ucloud connect` browser login, run as a
     /// child process. `connectPhase` mirrors the flow's phase for the views.
@@ -160,24 +167,55 @@ final class MonitorModel: ObservableObject {
     private var demoScopeApplied = false
     private var vizStream: VizStream?
 
-    // MARK: Job guard (auto-stop idle GPUs + finish notifications)
+    // MARK: Job guard (auto-stop idle jobs + finish notifications)
 
-    /// Stop a GPU job the user started after this many idle minutes — the
-    /// value the user asked for.
-    private static let idleStopMinutes: Double = 15
     /// CPU use below this fraction of the allocated cores counts as idle.
     private static let idleCpuFraction: Double = 0.05
+    /// GPU utilization below this percent counts as idle.
+    private static let idleGpuPercent: Double = 5
 
-    var autoStopIdleGPUs: Bool {
-        get { UserDefaults.standard.object(forKey: "autoStopIdleGPUs") as? Bool ?? false }
+    /// Idle minutes before an own job on a *GPU* machine is stopped — 0 is
+    /// Off, an explicit setting. Migrates the v0.2 `autoStopIdleGPUs`
+    /// toggle (which meant "15 fixed minutes") on first read.
+    var autoStopGpuMinutes: Int {
+        get { Self.loadMinutes("autoStopGpuMinutes", legacyToggle: "autoStopIdleGPUs") }
         set {
             objectWillChange.send()
-            UserDefaults.standard.set(newValue, forKey: "autoStopIdleGPUs")
-            if newValue {
-                Notifier.ensureAuthorization()
-            } else {
-                idleSince.removeAll()
-            }
+            Self.storeMinutes(newValue, key: "autoStopGpuMinutes", legacyToggle: "autoStopIdleGPUs")
+            if newValue > 0 { Notifier.ensureAuthorization() }
+            idleSince.removeAll()
+        }
+    }
+
+    /// Idle minutes before an own job on a *CPU* machine is stopped —
+    /// independent of the GPU rule; 0 is Off.
+    var autoStopCpuMinutes: Int {
+        get { Self.loadMinutes("autoStopCpuMinutes", legacyToggle: nil) }
+        set {
+            objectWillChange.send()
+            Self.storeMinutes(newValue, key: "autoStopCpuMinutes", legacyToggle: nil)
+            if newValue > 0 { Notifier.ensureAuthorization() }
+            idleSince.removeAll()
+        }
+    }
+
+    private static func loadMinutes(_ key: String, legacyToggle: String?) -> Int {
+        if let stored = UserDefaults.standard.object(forKey: key) as? Int { return stored }
+        // First read after the upgrade: carry the old toggle over, so the
+        // behaviour the user picked keeps working. (The toggle is kept in
+        // sync by storeMinutes, so this stays idempotent.)
+        let carriedOver = legacyToggle != nil
+            && UserDefaults.standard.object(forKey: legacyToggle!) as? Bool == true
+        let minutes = carriedOver ? 15 : 0
+        UserDefaults.standard.set(minutes, forKey: key)
+        return minutes
+    }
+
+    private static func storeMinutes(_ value: Int, key: String, legacyToggle: String?) {
+        UserDefaults.standard.set(value, forKey: key)
+        if let legacyToggle {
+            // Keep the v0.2 toggle in step so a downgrade keeps its meaning.
+            UserDefaults.standard.set(value > 0, forKey: legacyToggle)
         }
     }
 
@@ -192,6 +230,22 @@ final class MonitorModel: ObservableObject {
 
     /// jobId → the first moment the job was observed idle (my GPU jobs only).
     private var idleSince: [String: Date] = [:]
+
+    /// jobId → the latest utilization sample from the rotating follow
+    /// stream, feeding the idle guard on deployments where
+    /// `jobs.retrieveUtilization` answers 404 (production cloud.sdu.dk).
+    private struct VitalsSample {
+        var cpuUsedPercent: Double?   // aggregate CPU, % of one core
+        var cpuCores: Double?         // allocated cores (the CPU chart's y-max / 100)
+        var gpuPercent: Double?       // busiest GPU device, 0–100
+        var at: Date                  // the newest row's own timestamp
+    }
+    private var vitals: [String: VitalsSample] = [:]
+    private var vitalsStream: VizStream?
+    private var vitalsRotatedAt = Date.distantPast
+
+    // MARK: Status page (status.cloud.sdu.dk)
+    private var lastStatusFetch = Date.distantPast
     /// jobId → last state seen, for finish notifications.
     private var lastStates: [String: String] = [:]
     /// jobId → (title, isMine) of jobs last seen running or queued, so a job
@@ -205,17 +259,52 @@ final class MonitorModel: ObservableObject {
         (row.job.specification?.product?.category ?? "").lowercased().contains("gpu")
     }
 
-    /// Is the job doing work right now? `nil` = no usable CPU sample this
-    /// cycle — decide nothing on missing data (never stop on an absent
-    /// reading). GPU/GPU-memory counters, once the backend grows them, are
-    /// deliberately *not* activity: a parked model in VRAM is exactly the
-    /// idle burn this guard exists to catch, and stopping preserves no state.
-    private func jobIsActive(_ row: JobRow) -> Bool? {
-        guard let used = row.utilization?.usedCapacity?.cpu else { return nil }
-        if let cap = row.utilization?.capacity?.cpu, cap > 0 {
-            return used / cap >= Self.idleCpuFraction
+    /// Is the job idle right now? `nil` = no usable sample this cycle —
+    /// decide nothing on missing data (never stop on an absent reading).
+    /// GPU/GPU-memory counters are deliberately *not* activity on their
+    /// own: a parked model in VRAM is exactly the idle burn this guard
+    /// exists to catch. A job counts as idle only when nothing is working:
+    /// on GPU machines both the GPU and the CPU must be quiet (either
+    /// alone decides when the other has no reading).
+    private func idleVerdict(_ row: JobRow) -> Bool? {
+        let cpuActive = cpuActiveSignal(row)
+        guard isGpuMachine(row) else { return cpuActive.map { !$0 } }
+        if let gpuActive = gpuActiveSignal(row) {
+            return !(gpuActive && (cpuActive ?? true))
         }
-        return used >= 0.1 // cores, when the capacity is unknown
+        return cpuActive.map { !$0 }
+    }
+
+    /// CPU activity from the backend utilization endpoint where it answers
+    /// (dev), else from the rotating follow stream's CPU chart.
+    private func cpuActiveSignal(_ row: JobRow) -> Bool? {
+        if let utilization = row.utilization {
+            guard let used = utilization.usedCapacity?.cpu else { return nil }
+            if let cap = utilization.capacity?.cpu, cap > 0 {
+                return used / cap >= Self.idleCpuFraction
+            }
+            return used >= 0.1 // cores, when the capacity is unknown
+        }
+        guard let sample = freshVitals(row.id) else { return nil }
+        if let cores = sample.cpuCores, cores > 0, let used = sample.cpuUsedPercent {
+            return used / (cores * 100) >= Self.idleCpuFraction
+        }
+        guard let used = sample.cpuUsedPercent else { return nil }
+        return used / 100 >= 0.1 // cores, when the chart carries no y-max
+    }
+
+    /// GPU activity from the follow stream's "GPU utilization" chart
+    /// (per-device series, 0–100 each) — the busiest device decides.
+    private func gpuActiveSignal(_ row: JobRow) -> Bool? {
+        guard let sample = freshVitals(row.id), let gpu = sample.gpuPercent else { return nil }
+        return gpu >= Self.idleGpuPercent
+    }
+
+    /// A vitals sample is usable while its newest row is younger than this.
+    private func freshVitals(_ jobId: String) -> VitalsSample? {
+        guard let sample = vitals[jobId],
+              Date().timeIntervalSince(sample.at) < 10 * 60 else { return nil }
+        return sample
     }
 
     /// Runs every poll on the *unfiltered* job list, so the guard protects
@@ -224,16 +313,22 @@ final class MonitorModel: ObservableObject {
     private func runJobGuard(rows: [JobRow], base: String, token: String) async -> Set<String> {
         var stopped: Set<String> = []
 
-        // --- auto-stop idle GPU jobs the user started ---
-        if autoStopIdleGPUs {
-            for row in rows where row.isMine && row.isRunning && isGpuMachine(row) && row.utilization != nil {
-                switch jobIsActive(row) {
+        // --- auto-stop idle jobs the user started ---
+        // Two independent rules: idle minutes for GPU machines and for CPU
+        // machines, each 0 = Off. Runs on the freshest signal available —
+        // the utilization endpoint where it works, otherwise the rotating
+        // follow stream.
+        if autoStopGpuMinutes > 0 || autoStopCpuMinutes > 0 {
+            for row in rows where row.isMine && row.isRunning {
+                let minutes = isGpuMachine(row) ? autoStopGpuMinutes : autoStopCpuMinutes
+                guard minutes > 0 else { continue }
+                switch idleVerdict(row) {
                 case .some(true):
                     idleSince[row.id] = nil
                 case .some(false):
                     let since = idleSince[row.id] ?? Date()
                     idleSince[row.id] = since
-                    if Date().timeIntervalSince(since) >= Self.idleStopMinutes * 60 {
+                    if Date().timeIntervalSince(since) >= Double(minutes) * 60 {
                         do {
                             try await client.terminateJob(
                                 base: base, token: token, jobId: row.id, project: row.projectId)
@@ -242,8 +337,8 @@ final class MonitorModel: ObservableObject {
                             Notifier.post(
                                 identifier: "ucloud-autostop-\(row.id)",
                                 title: "Auto-stopped \(row.title)",
-                                body: "Idle for \(Int(Self.idleStopMinutes)) minutes — stopped to save allocation.")
-                            mlog("auto-stop: terminated idle GPU job \(row.id) (\(row.title))")
+                                body: "Idle for \(minutes) minutes — stopped to save allocation.")
+                            mlog("auto-stop: terminated idle \(isGpuMachine(row) ? "GPU" : "CPU") job \(row.id) (\(row.title))")
                         } catch {
                             // The idle clock keeps running; retry next poll.
                             mlog("auto-stop: terminate failed for \(row.id): \(error)")
@@ -253,9 +348,10 @@ final class MonitorModel: ObservableObject {
                     break
                 }
             }
-            let running = Set(rows.filter { $0.isRunning }.map { $0.id })
-            idleSince = idleSince.filter { running.contains($0.key) }
         }
+        let running = Set(rows.filter { $0.isRunning }.map { $0.id })
+        idleSince = idleSince.filter { running.contains($0.key) }
+        vitals = vitals.filter { running.contains($0.key) }
 
         // --- finish notifications for the user's own jobs ---
         if jobNotifications {
@@ -299,6 +395,120 @@ final class MonitorModel: ObservableObject {
         }
 
         return stopped
+    }
+
+    // MARK: Vitals for every own job (auto-stop feed)
+
+    /// One follow stream, rotating across the user's own running jobs.
+    /// Production cloud.sdu.dk answers `jobs.retrieveUtilization` with 404,
+    /// so the stream — the same one the web app's utilization tab uses — is
+    /// the only live per-job vitals. Rows arrive ~3×/s with a short backlog
+    /// replay on connect, so one poll cycle of dwell is plenty; the stream
+    /// only runs while an auto-stop rule is enabled.
+    private func syncVitalsStream(rows: [JobRow]) {
+        guard autoStopGpuMinutes > 0 || autoStopCpuMinutes > 0, !DemoData.isActive else {
+            vitalsStream?.stop()
+            vitalsStream = nil
+            return
+        }
+        let candidates = rows.filter { $0.isMine && $0.isRunning }
+        guard !candidates.isEmpty else {
+            vitalsStream?.stop()
+            vitalsStream = nil
+            return
+        }
+        let currentId = vitalsStream?.jobId
+        let staying = currentId.map { id in candidates.contains { $0.id == id } } ?? false
+        // Keep the current stream for at least 45 s so its samples settle
+        // before moving on to the next job.
+        if staying, Date().timeIntervalSince(vitalsRotatedAt) < 45 { return }
+
+        let start = staying
+            ? ((candidates.firstIndex { $0.id == currentId } ?? -1) + 1)
+            : 0
+        let target = candidates[start % candidates.count]
+        if staying, target.id == currentId {
+            // The rotation wrapped back onto the same job (the common
+            // one-own-job case) — keep the established stream instead of
+            // churning the connection.
+            vitalsRotatedAt = Date()
+            return
+        }
+        vitalsStream?.stop()
+        vitalsStream = nil
+        let projectForStream = target.projectId
+        mlog("vitals: following job \(target.id) (\(target.title))")
+        let client = client
+        let stream = VizStream(jobId: target.id, projectId: projectForStream) {
+            guard let config = ConfigStore.load(),
+                  let base = config.baseURL,
+                  let refresh = config.refreshToken else { return nil }
+            guard let token = try? await client.currentToken(base: base, refreshToken: refresh) else { return nil }
+            return (base, token, projectForStream)
+        }
+        stream.onUpdate = { [weak self] in self?.vitalsDidUpdate() }
+        vitalsStream = stream
+        vitalsRotatedAt = Date()
+        stream.start()
+    }
+
+    /// Latest CPU/GPU reading from the rotating stream. Charts are matched
+    /// by the ids the provider emits (`cpu`, `gpu-util`), with the web
+    /// app's tab names as fallback. The row timestamp (column 0, ms) is the
+    /// sample's clock, so a backlog replay never reads as fresh data.
+    private func vitalsDidUpdate() {
+        guard let stream = vitalsStream else { return }
+        var cpuUsed: Double?
+        var cpuCores: Double?
+        var gpu: Double?
+        var newest = 0.0
+        for chart in stream.charts where chart.channel == "utilization-data" {
+            if chart.id == "cpu" || chart.tab == "CPU utilization" {
+                cpuUsed = chart.current.first ?? nil
+                cpuCores = (chart.yMaximum ?? 0) / 100
+            } else if chart.id == "gpu-util" || chart.tab == "GPU utilization" {
+                let values = chart.current.compactMap { $0 }
+                if !values.isEmpty { gpu = values.max() }
+            }
+            for last in chart.data.compactMap({ $0.last }) {
+                newest = max(newest, last.t)
+            }
+        }
+        guard newest > 0 else { return }
+        let sample = VitalsSample(
+            cpuUsedPercent: cpuUsed,
+            cpuCores: cpuCores,
+            gpuPercent: gpu,
+            at: Date(timeIntervalSince1970: newest / 1000))
+        if vitals[stream.jobId] == nil {
+            // One line per job acquisition — enough to watch the rotation.
+            let cpu = cpuUsed.map { String(format: "%.0f", $0) } ?? "?"
+            let cores = cpuCores.map { String(format: "%.0f", $0) } ?? "?"
+            let gpuText = gpu.map { String(format: "%.0f", $0) } ?? "none"
+            mlog("vitals: sample \(stream.jobId): cpu \(cpu)% of \(cores) cores, gpu \(gpuText)%")
+        }
+        vitals[stream.jobId] = sample
+    }
+
+    // MARK: Status page (status.cloud.sdu.dk)
+
+    /// Fetches and parses the eScience status page at most every 5 minutes,
+    /// publishes it for the popover strip and posts a notification when the
+    /// structural state changes (banner level, service levels, events).
+    private func refreshStatusPageIfNeeded() async {
+        guard !DemoData.isActive else { return }
+        guard Date().timeIntervalSince(lastStatusFetch) >= 5 * 60 else { return }
+        lastStatusFetch = Date()
+        guard let snapshot = await StatusPage.fetch() else { return }
+        let previous = statusPage ?? StatusStore.loadSaved()
+        statusPage = snapshot
+        StatusStore.save(snapshot)
+        mlog("status: fetched banner=\(snapshot.bannerLevel) services=\(snapshot.services.count) ongoing=\(snapshot.ongoing.count) upcoming=\(snapshot.upcoming.count)")
+        if let previous, previous.digest != snapshot.digest {
+            let notice = snapshot.changeNotice(previousHealthy: previous.isHealthy)
+            Notifier.post(identifier: "ucloud-status", title: notice.title, body: notice.body)
+            mlog("status: change → \(notice.title)")
+        }
     }
 
     /// Select which running job's utilization stream to follow.
@@ -631,6 +841,10 @@ final class MonitorModel: ObservableObject {
 
     init() {
         selectedProjectId = UserDefaults.standard.string(forKey: "selectedProjectId")
+        // The last status-page reading seeds the popover strip before the
+        // first fetch, and doubles as the change-detection baseline, so a
+        // change while the app was closed still notifies.
+        statusPage = StatusStore.loadSaved()
         let saved = UserDefaults.standard.string(forKey: "userFilter") ?? ""
         if saved.isEmpty {
             userFilter = .all
@@ -708,7 +922,7 @@ final class MonitorModel: ObservableObject {
     func start() {
         guard loopTask == nil else { return }
         mlog("start: poll loop begins")
-        if autoStopIdleGPUs || jobNotifications {
+        if autoStopGpuMinutes > 0 || autoStopCpuMinutes > 0 || jobNotifications {
             Notifier.ensureAuthorization()
         }
         loopTask = Task { [weak self] in
@@ -745,6 +959,9 @@ final class MonitorModel: ObservableObject {
             applyDemoData()
             return
         }
+        // The status page is independent of the backend session; fetch it
+        // alongside the job polls on its own slower cadence.
+        Task { await refreshStatusPageIfNeeded() }
         guard let config = ConfigStore.load(), let base = config.baseURL else {
             mlog("poll: no CLI config at ~/.config/ucloud/config.yaml")
             jobs = []
@@ -872,6 +1089,7 @@ final class MonitorModel: ObservableObject {
 
         // Idle auto-stop + finish notifications run on the full list,
         // before the user filter narrows the view.
+        syncVitalsStream(rows: rows)
         let stoppedIds = await runJobGuard(rows: rows, base: base, token: token)
         if !stoppedIds.isEmpty {
             rows.removeAll { stoppedIds.contains($0.id) }
@@ -977,6 +1195,11 @@ final class MonitorModel: ObservableObject {
             }
         }
         menuLabel = "⚡ \(running.count)"
+        // A live incident or a degraded service on the status page — an
+        // upcoming maintenance window alone does not alarm the menu bar.
+        if let status = statusPage, status.needsAttention {
+            menuLabel += " ⚠"
+        }
     }
 
     func refreshNow() {
@@ -1126,6 +1349,9 @@ extension MonitorModel {
             return l > r
         }
         jobs = rows
+        // Fabricated status page: all green plus one upcoming maintenance
+        // window, in memory only (never written to the real baseline).
+        statusPage = DemoData.statusSnapshot(now: Date().timeIntervalSince1970)
         lastUpdated = Date()
         updateMenuLabel()
         syncVizStream()
