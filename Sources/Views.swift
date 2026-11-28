@@ -88,7 +88,7 @@ enum Vibe {
 
 struct PopoverView: View {
     @ObservedObject var model: MonitorModel
-    @State private var showSettings = false
+    @State private var showSettingsPane = false
     @State private var showStatus = false
 
     var body: some View {
@@ -100,17 +100,26 @@ struct PopoverView: View {
                 colors: [Vibe.blue.opacity(0.08), Vibe.purple.opacity(0.04), Vibe.orange.opacity(0.04)],
                 startPoint: .topTrailing, endPoint: .bottomLeading)
             VStack(spacing: 0) {
-                header
-                controls
-
-                Rectangle().fill(Color.primary.opacity(0.10)).frame(height: 1)
-
-                if model.needsRelogin {
-                    notConnected
-                } else if model.jobs.isEmpty {
-                    emptyState(model.lastError)
+                if showSettingsPane {
+                    // Settings live inside the popover as their own page —
+                    // a sheet overflowed the popover's bounds and read
+                    // half-finished.
+                    settingsHeader
+                    Rectangle().fill(Color.primary.opacity(0.10)).frame(height: 1)
+                    SettingsPane(model: model)
                 } else {
-                    twoPane
+                    header
+                    controls
+
+                    Rectangle().fill(Color.primary.opacity(0.10)).frame(height: 1)
+
+                    if model.needsRelogin {
+                        notConnected
+                    } else if model.jobs.isEmpty {
+                        emptyState(model.lastError)
+                    } else {
+                        twoPane
+                    }
                 }
 
                 Rectangle().fill(Color.primary.opacity(0.10)).frame(height: 1)
@@ -124,12 +133,46 @@ struct PopoverView: View {
         .frame(maxHeight: 700)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .onAppear {
-            if model.debugOpenSheet == "settings" { showSettings = true }
+            if model.debugOpenSheet == "settings" { showSettingsPane = true }
             if model.debugOpenSheet == "status" { showStatus = true }
         }
-        .sheet(isPresented: $showSettings) {
-            SettingsSheet(model: model)
+    }
+
+    /// Slim title bar for the in-popover Settings page.
+    private var settingsHeader: some View {
+        HStack(spacing: 8) {
+            Button {
+                showSettingsPane = false
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text("Back")
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+                .foregroundStyle(Color.primary.opacity(0.72))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    Capsule().fill(Color.primary.opacity(0.07))
+                )
+            }
+            .buttonStyle(.borderless)
+            .help("Back to the job list")
+
+            Spacer()
+
+            Text("Settings")
+                .font(.system(size: 13, weight: .semibold))
+
+            Spacer()
+
+            // Balances the back pill so the title stays centered.
+            Color.clear
+                .frame(width: 62, height: 10)
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
     }
 
     private var header: some View {
@@ -337,7 +380,7 @@ struct PopoverView: View {
             Spacer()
 
             Button {
-                showSettings = true
+                showSettingsPane.toggle()
             } label: {
                 Image(systemName: "gearshape")
                     .font(.system(size: 11, weight: .medium))
@@ -485,109 +528,135 @@ private struct StatusSheet: View {
 
 // MARK: - Settings
 
-private struct SettingsSheet: View {
+/// Settings as a page inside the popover (a sheet overflowed the popover's
+/// bounds and read half-finished). Reached through the gear in the footer,
+/// back through the header's chevron; the footer stays visible so polling
+/// keeps its controls either way.
+private struct SettingsPane: View {
     @ObservedObject var model: MonitorModel
-    @Environment(\.dismiss) private var dismiss
 
     /// Idle-minute choices for the auto-stop rules — 0 is the explicit Off.
     static let minuteChoices = [5, 10, 15, 30, 60]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                Text("Settings")
-                    .font(.system(size: 15, weight: .semibold))
-                Spacer()
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(.defaultAction)
-            }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                settingsCard("Auto-stop idle jobs") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ruleRow("GPU jobs idle for", selection: $model.autoStopGpuMinutes)
+                        ruleRow("CPU jobs idle for", selection: $model.autoStopCpuMinutes)
+                        caption("Watches jobs you started. A job counts as idle while it stays below 5% of its allocated cores — on GPU machines the GPU must be quiet too. When a rule's timer runs out the job is stopped and you get a notification. GPU and CPU are separate rules; either, both or neither can be on.")
+                    }
+                }
 
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Auto-stop idle jobs")
-                    .font(.system(size: 12.5, weight: .medium))
-
-                HStack(spacing: 8) {
-                    Text("GPU jobs idle for")
-                        .font(.system(size: 11.5))
-                    Spacer()
-                    Picker("", selection: $model.autoStopGpuMinutes) {
-                        Text("Off").tag(0)
-                        ForEach(Self.minuteChoices, id: \.self) { minutes in
-                            Text("\(minutes) min").tag(minutes)
+                settingsCard("Notifications") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Notify when my jobs finish")
+                                .font(.system(size: 12, weight: .medium))
+                            Spacer()
+                            Toggle("", isOn: $model.jobNotifications)
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                .controlSize(.mini)
                         }
+                        caption("A macOS notification when one of your jobs succeeds, fails or expires.")
                     }
-                    .labelsHidden()
-                    .frame(width: 108)
                 }
 
-                HStack(spacing: 8) {
-                    Text("CPU jobs idle for")
-                        .font(.system(size: 11.5))
-                    Spacer()
-                    Picker("", selection: $model.autoStopCpuMinutes) {
-                        Text("Off").tag(0)
-                        ForEach(Self.minuteChoices, id: \.self) { minutes in
-                            Text("\(minutes) min").tag(minutes)
+                settingsCard("Refresh cadence") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Job list refetches every")
+                                .font(.system(size: 11.5))
+                            Spacer()
+                            PillPicker(choices: [
+                                ("3 s", 3.0), ("5 s", 5.0), ("15 s", 15.0),
+                                ("30 s", 30.0), ("1 min", 60.0),
+                            ], selection: $model.pollInterval)
                         }
+                        caption("Paces only the background re-fetch of the job list (and the auto-stop check that rides along). The live charts stream over a websocket whatever this is set to, tapping a job follows it immediately, and the header ↻ always forces a fresh fetch right now. The API answers in a beat or two, so shorter settings mostly add traffic; 5 s suits an active session, 1 min is plenty for keeping an eye on long runs.")
                     }
-                    .labelsHidden()
-                    .frame(width: 108)
                 }
 
-                Text("Watches jobs you started. A job counts as idle while it stays below 5% of its allocated cores — on GPU machines the GPU must be quiet too. When a rule's timer runs out the job is stopped and you get a notification. GPU and CPU are separate rules; either, both or neither can be on.")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                caption("macOS asks for notification permission the first time one of these is turned on. If banners never appear, check System Settings → Notifications → ucloud-monitor.")
             }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
+        }
+        .frame(maxWidth: .infinity)
+    }
 
-            Divider()
+    /// A titled, softly filled group — the card look the detail pane's
+    /// stat grid already uses.
+    private func settingsCard<Content: View>(
+        _ title: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.system(size: 9.5, weight: .semibold))
+                .tracking(0.6)
+                .textCase(.uppercase)
+                .foregroundStyle(.secondary)
+            content()
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.primary.opacity(0.05))
+        )
+    }
 
-            VStack(alignment: .leading, spacing: 5) {
-                Toggle(isOn: $model.jobNotifications) {
-                    Text("Notify when my jobs finish")
-                        .font(.system(size: 12.5, weight: .medium))
-                }
-                Text("A macOS notification when one of your jobs succeeds, fails or expires.")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Refresh cadence")
-                    .font(.system(size: 12.5, weight: .medium))
-
-                HStack(spacing: 8) {
-                    Text("Job list refetches every")
-                        .font(.system(size: 11.5))
-                    Spacer()
-                    Picker("", selection: $model.pollInterval) {
-                        Text("3 s").tag(3.0)
-                        Text("5 s").tag(5.0)
-                        Text("15 s").tag(15.0)
-                        Text("30 s").tag(30.0)
-                        Text("1 min").tag(60.0)
-                    }
-                    .labelsHidden()
-                    .frame(width: 108)
-                }
-
-                Text("Paces only the background re-fetch of the job list (and the auto-stop check that rides along). The live charts stream over a websocket whatever this is set to, tapping a job follows it immediately, and the header ↻ always forces a fresh fetch right now. The API answers in a beat or two, so shorter settings mostly add traffic; 5 s suits an active session, 1 min is plenty for keeping an eye on long runs.")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Text("macOS asks for notification permission the first time one of these is turned on. If banners never appear, check System Settings → Notifications → ucloud-monitor.")
+    private func ruleRow(_ title: String, selection: Binding<Int>) -> some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.system(size: 11.5))
+            Spacer()
+            PillPicker(
+                choices: [("Off", 0)] + Self.minuteChoices.map { ("\($0)", $0) },
+                selection: selection)
+            Text("min")
                 .font(.system(size: 9.5))
                 .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(22)
-        .frame(width: 340)
-        .presentationBackground(.thinMaterial)
+    }
+
+    private func caption(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 10.5))
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// A row of exclusive choice pills — the tab pill's look, reused for the
+/// settings' discrete options so nothing drops into a native dropdown.
+private struct PillPicker<Value: Hashable>: View {
+    let choices: [(String, Value)]
+    @Binding var selection: Value
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(choices.indices, id: \.self) { index in
+                let (label, value) = choices[index]
+                let selected = value == selection
+                Button {
+                    selection = value
+                } label: {
+                    Text(label)
+                        .font(.system(size: 10, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? Vibe.blue : Color.primary.opacity(0.6))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(
+                            Capsule().fill(selected ? Vibe.blue.opacity(0.16) : Color.primary.opacity(0.06))
+                        )
+                }
+                .buttonStyle(.borderless)
+            }
+        }
     }
 }
 

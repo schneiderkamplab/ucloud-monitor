@@ -32,11 +32,12 @@ built-in demo mode that serves a fabricated fleet of jobs, projects and
 telemetry (no network access, no real users), so the pictures show the app,
 not anyone's actual workloads.
 
-The popover footer carries a live pill for status.cloud.sdu.dk; settings and
-the full status overview open as sheets from it:
+The popover footer carries a live pill for status.cloud.sdu.dk; the gear opens
+Settings as a page inside the popover (back with the header chevron), and the
+full status overview opens as a sheet from it:
 
 <p>
-  <img src="docs/screenshots/settings.png" width="330" alt="Settings — auto-stop rules per machine type, finish notifications, refresh cadence">
+  <img src="docs/screenshots/settings.png" width="330" alt="Settings page inside the popover — auto-stop rules per machine type, finish notifications, refresh cadence">
   <img src="docs/screenshots/status.png" width="330" alt="Status page overview sheet">
 </p>
 
@@ -151,7 +152,7 @@ fabricated fleet of jobs, projects and live telemetry, touching no network
 and persisting nothing (`--demo-filter=me|all|<name>` and
 `--demo-select=<job id>` preset the view); `--debug-popover` opens the
 popover by itself a few seconds after launch, and `--debug-settings` /
-`--debug-status` additionally auto-open the Settings / status sheet for
+`--debug-status` additionally auto-open the Settings page / status sheet for
 screenshots.
 
 ### Distributable .dmg
