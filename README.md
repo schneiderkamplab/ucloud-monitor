@@ -75,12 +75,17 @@ detection works on production even though `retrieveUtilization` does not.
 - **WidgetKit widget** ("UCloud jobs", small/medium/large): a glanceable of
   **your** jobs — the featured job's live chart plus the other running ones —
   styled after the stock Notification-Centre widgets (glass, big hero number,
-  colored-dot rows, mini plot). Long-press the widget → **Edit Widget** to pin
-  a specific project and/or job to that widget instance (unconfigured widgets
-  follow the app's selection). The pickers are scope-independent: they list
-  **your** jobs across all projects and every project you are in, no matter
-  what the app's popover is scoped to, and a pinned job gets its own live
-  telemetry stream so its charts are really that job's. The
+  colored-dot rows, mini plot). The app decides what each size shows: click
+  the **star** on a job row (or the ★ widget pill in the job detail) and
+  tick **Small / Medium / Large** — that widget features that job, with its
+  own live telemetry stream so its charts are really that job's. In the
+  widget itself the chart pills (CPU, memory, network, …) are tappable and
+  each size remembers its own chart — no app activation, the tap travels
+  over the same loopback channel and the widget re-renders within seconds.
+  As a fallback, long-press → **Edit Widget** pins a project/job per
+  instance (the pickers list **your** jobs across all projects and every
+  project you are in, independent of the app's popover scope). Unconfigured
+  sizes follow the app's selection. The
   full overview lives in the menu-bar app. Add it from Notification Center →
   Edit Widgets, or right-click the desktop → Edit Widgets. Freshness: the app
   asks WidgetKit to reload after every poll (≥5 s apart) and pre-schedules a

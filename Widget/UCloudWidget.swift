@@ -15,8 +15,8 @@ struct SnapshotProvider: AppIntentTimelineProvider {
     }
 
     func snapshot(for configuration: WidgetContentIntent, in context: Context) async -> SnapshotEntry {
-        await SnapshotStore.reportConfig(projectId: configuration.project?.id, jobId: configuration.job?.id)
-        return SnapshotEntry(date: Date(), snapshot: Self.applying(configuration, to: SnapshotStore.load()) ?? sample)
+        await Self.reportPinIfNeeded(configuration, family: context.family)
+        return SnapshotEntry(date: Date(), snapshot: Self.applying(configuration, family: context.family, to: SnapshotStore.load()) ?? sample)
     }
 
     func timeline(for configuration: WidgetContentIntent, in context: Context) async -> Timeline<SnapshotEntry> {
@@ -25,10 +25,11 @@ struct SnapshotProvider: AppIntentTimelineProvider {
         // entries ride on top for free: WidgetKit swaps timeline entries
         // locally without spending budget, which keeps the countdown chips
         // ("2h 14m left") and the expired flag ticking between reloads.
-        // The config report first: the app streams the pinned job's own
-        // telemetry, and the next reload carries its charts.
-        await SnapshotStore.reportConfig(projectId: configuration.project?.id, jobId: configuration.job?.id)
-        let snapshot = Self.applying(configuration, to: SnapshotStore.load())
+        // The pin report first (only when this size's pin changed): the app
+        // streams the pinned job's own telemetry, and the next reload
+        // carries its charts.
+        await Self.reportPinIfNeeded(configuration, family: context.family)
+        let snapshot = Self.applying(configuration, family: context.family, to: SnapshotStore.load())
         let start = Date()
         let span = 40
         let entries = (0...span).map { step in
@@ -39,11 +40,45 @@ struct SnapshotProvider: AppIntentTimelineProvider {
         return Timeline(entries: entries, policy: .after(start.addingTimeInterval(Double(span + 1) * 60)))
     }
 
-    /// Narrows the snapshot to what this widget instance was configured to
-    /// show (long-press → Edit Widget): the chosen project filters the job
-    /// list, the chosen job becomes the featured one. Without a
-    /// configuration the widget follows the app's selection, as before.
-    private static func applying(_ intent: WidgetContentIntent, to snapshot: WidgetSnapshot?) -> WidgetSnapshot? {
+    /// Reports this size's Edit-Widget pin to the app — but only when it
+    /// changed since our last report (kept in the extension's own
+    /// container): unconfigured widgets must not periodically overwrite
+    /// what a sibling instance of the same size reported, and clearing a
+    /// pin still gets through because nil differs from the last report.
+    private static func reportPinIfNeeded(_ configuration: WidgetContentIntent, family: WidgetFamily) async {
+        let size: String?
+        switch family {
+        case .systemSmall: size = "small"
+        case .systemMedium: size = "medium"
+        case .systemLarge: size = "large"
+        default: size = nil
+        }
+        guard let size else { return }
+        let job = configuration.job?.id
+        let project = configuration.project?.id
+        let defaults = UserDefaults.standard
+        if defaults.string(forKey: "reportedPin.\(size).job") == job,
+           defaults.string(forKey: "reportedPin.\(size).project") == project {
+            return
+        }
+        defaults.set(job, forKey: "reportedPin.\(size).job")
+        defaults.set(project, forKey: "reportedPin.\(size).project")
+        await SnapshotStore.reportConfig(projectId: project, jobId: job, size: size, tab: nil)
+    }
+
+    /// Narrows the snapshot to what THIS widget shows. Each widget family
+    /// (small/medium/large) resolves independently:
+    ///   featured job  = what the app resolved for this size (its star or
+    ///                   this size's reported pin), else a just-chosen pin
+    ///                   (the app hasn't echoed it yet), else the app's
+    ///                   selection;
+    ///   chart tab     = the tab last tapped in this size's pills, else the
+    ///                   app's selected tab;
+    ///   charts        = the featured job's live charts (the app streams
+    ///                   every job it features somewhere).
+    private static func applying(
+        _ intent: WidgetContentIntent, family: WidgetFamily, to snapshot: WidgetSnapshot?
+    ) -> WidgetSnapshot? {
         guard var snapshot else { return snapshot }
         if let project = intent.project {
             let rows = snapshot.jobs.filter { $0.projectId == project.id }
@@ -52,13 +87,44 @@ struct SnapshotProvider: AppIntentTimelineProvider {
                 // fall back to matching the project's display title.
                 ? snapshot.jobs.filter { $0.project == project.title }
                 : rows
-            if snapshot.featuredId.map({ id in !snapshot.jobs.contains { $0.id == id } }) ?? true {
-                snapshot.featuredId = snapshot.jobs.first { $0.state == "RUNNING" }?.id
-                    ?? snapshot.jobs.first?.id
-            }
         }
-        if let job = intent.job, snapshot.jobs.contains(where: { $0.id == job.id }) {
-            snapshot.featuredId = job.id
+
+        let defaultFeatured = snapshot.featuredId
+        let starred: String?
+        switch family {
+        case .systemSmall: starred = snapshot.featuredSmall
+        case .systemMedium: starred = snapshot.featuredMedium
+        case .systemLarge: starred = snapshot.featuredLarge
+        default: starred = nil
+        }
+        let sizeTab: String?
+        switch family {
+        case .systemSmall: sizeTab = snapshot.selectedTabSmall
+        case .systemMedium: sizeTab = snapshot.selectedTabMedium
+        case .systemLarge: sizeTab = snapshot.selectedTabLarge
+        default: sizeTab = nil
+        }
+
+        var featured: String?
+        if let starred, snapshot.jobs.contains(where: { $0.id == starred }) {
+            featured = starred
+        } else if let job = intent.job, snapshot.jobs.contains(where: { $0.id == job.id }) {
+            featured = job.id
+        } else if let defaultFeatured, snapshot.jobs.contains(where: { $0.id == defaultFeatured }) {
+            featured = defaultFeatured
+        }
+        snapshot.featuredId = featured
+        if let sizeTab { snapshot.selectedTab = sizeTab }
+
+        if let featured {
+            if let perJob = snapshot.chartsByJob[featured], !perJob.isEmpty {
+                snapshot.charts = perJob
+            } else if featured != defaultFeatured {
+                // A starred/pinned job without a live stream (queued, or the
+                // app hasn't caught up): show the row without charts rather
+                // than someone else's charts.
+                snapshot.charts = []
+            }
         }
         return snapshot
     }
@@ -160,6 +226,33 @@ struct WidgetContentIntent: WidgetConfigurationIntent {
 
     @Parameter(title: "Project") var project: WidgetProjectEntity?
     @Parameter(title: "Job") var job: WidgetJobEntity?
+}
+
+/// Runs when a chart pill is tapped right in the widget: reports the tab
+/// for this widget's size to the app over the loopback channel. No app
+/// activation — the app pins the chart per size and pushes a fresh
+/// snapshot, which lands within a reload or two.
+struct SelectChartTabIntent: AppIntent {
+    static let title: LocalizedStringResource = "Widget chart"
+    static let description = IntentDescription("Choose which chart this widget shows.")
+
+    @Parameter(title: "Chart") var tab: String
+    @Parameter(title: "Size") var size: String
+
+    init() {
+        tab = ""
+        size = ""
+    }
+
+    init(tab: String, size: String) {
+        self.tab = tab
+        self.size = size
+    }
+
+    func perform() async throws -> some IntentResult {
+        await SnapshotStore.reportConfig(projectId: nil, jobId: nil, size: size, tab: tab)
+        return .result()
+    }
 }
 
 // MARK: - Widget
@@ -306,6 +399,8 @@ struct WidgetChartBlock: View {
     /// Medium-widget mode: no pills/axis/stat grid, just value + plot.
     var compact = false
 
+    @Environment(\.widgetFamily) private var family
+
     private var active: WidgetChartSnapshot? {
         charts.first(where: { $0.tab == (selectedTab ?? charts.first?.tab) }) ?? charts.first
     }
@@ -325,32 +420,57 @@ struct WidgetChartBlock: View {
         }
     }
 
+    /// The pills are interactive: tapping one runs an AppIntent that reports
+    /// the choice to the app over the loopback channel — no app activation,
+    /// no Link roundtrip — and the app pins that chart to this WIDGET SIZE
+    /// (small/medium/large each remember their own chart, the same way they
+    /// remember their starred job).
+    private func tapIntent(for tab: String) -> SelectChartTabIntent? {
+        let size: String?
+        switch family {
+        case .systemSmall: size = "small"
+        case .systemMedium: size = "medium"
+        case .systemLarge: size = "large"
+        default: size = nil
+        }
+        guard let size else { return nil }
+        return SelectChartTabIntent(tab: tab, size: size)
+    }
+
     // Natural-width pills in one tidy row — no uniform grid slots.
     private var tabs: some View {
         HStack(spacing: 5) {
             ForEach(charts, id: \.tab) { chart in
                 let isActive = chart.tab == (selectedTab ?? charts.first?.tab)
-                Link(destination: tabURL(chart.tab)) {
-                    HStack(spacing: 3.5) {
-                        Image(systemName: tabSymbol(chart.tab))
-                            .font(.system(size: 8, weight: .medium))
-                        Text(shortTab(chart.tab))
-                            .font(.system(size: 9.5, weight: isActive ? .semibold : .medium))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
+                Group {
+                    if let intent = tapIntent(for: chart.tab) {
+                        Button(intent: intent) { pill(chart, isActive: isActive) }
+                    } else {
+                        Link(destination: tabURL(chart.tab)) { pill(chart, isActive: isActive) }
                     }
-                    .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(0.62))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3.5)
-                    .background(
-                        Capsule().fill(
-                            isActive
-                                ? accent(chart.tab).opacity(0.26)
-                                : Color.primary.opacity(0.07))
-                    )
                 }
             }
         }
+    }
+
+    private func pill(_ chart: WidgetChartSnapshot, isActive: Bool) -> some View {
+        HStack(spacing: 3.5) {
+            Image(systemName: tabSymbol(chart.tab))
+                .font(.system(size: 8, weight: .medium))
+            Text(shortTab(chart.tab))
+                .font(.system(size: 9.5, weight: isActive ? .semibold : .medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(0.62))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
+        .background(
+            Capsule().fill(
+                isActive
+                    ? accent(chart.tab).opacity(0.26)
+                    : Color.primary.opacity(0.07))
+        )
     }
 
     private func liveValue(_ chart: WidgetChartSnapshot) -> some View {

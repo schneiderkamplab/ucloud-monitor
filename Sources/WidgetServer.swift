@@ -23,9 +23,10 @@ enum WidgetSnapshotServer {
     private static let queue = DispatchQueue(label: "dk.ucloud.monitor.widget-server", qos: .utility)
     private static var started = false
 
-    /// Called with (projectId, jobId) when a widget reports its Edit-Widget
-    /// choice (nil/nil = follow the app's selection). Set by MonitorModel.
-    static var configHandler: ((String?, String?) -> Void)?
+    /// Called with (projectId, jobId, size, tab) when a widget reports its
+    /// Edit-Widget choice or a tapped chart pill (nil = unset). Set by
+    /// MonitorModel.
+    static var configHandler: ((String?, String?, String?, String?) -> Void)?
 
     static func start(enabled: Bool) {
         guard enabled, !started else { return }
@@ -125,15 +126,21 @@ enum WidgetSnapshotServer {
             logger.info("served options (\(data.count) B) on port \(port)")
             respond(connection: connection, status: "200 OK", type: "application/json", body: data)
         case "/ucloud-widget/config":
-            // The extension reports what its Edit Widget chose; empty values
-            // mean the widget went back to following the app's selection.
+            // The extension reports what its Edit Widget chose (job/project)
+            // and which chart pill was tapped (size/tab); empty values mean
+            // "follow the app again".
             // NOTE: not queue.async — the accept loop runs on that queue and
             // never yields, anything enqueued there would starve forever.
             let handler = configHandler
             let project = query["project"]
             let job = query["job"]
+            let size = query["size"]
+            let tab = query["tab"]
             DispatchQueue.global(qos: .utility).async {
-                handler?(project?.isEmpty == true ? nil : project, job?.isEmpty == true ? nil : job)
+                handler?(project?.isEmpty == true ? nil : project,
+                         job?.isEmpty == true ? nil : job,
+                         size?.isEmpty == true ? nil : size,
+                         tab?.isEmpty == true ? nil : tab)
             }
             respond(connection: connection, status: "204 No Content", type: "text/plain", body: Data())
         case "/ucloud-widget/ping":

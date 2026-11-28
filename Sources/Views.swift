@@ -743,6 +743,51 @@ private struct UserMenu: View {
 
 // MARK: - List row (left pane)
 
+/// Star control: which widget size(s) show this job. Lives in the job rows
+/// and in the detail header. The choice is instant — the next snapshot push
+/// carries it and the widget reloads within seconds; no Edit-Widget sheet,
+/// no picker roundtrip.
+struct WidgetStarMenu: View {
+    @ObservedObject var model: MonitorModel
+    let row: JobRow
+    /// Detail-header mode: shows a "widget" label next to the star.
+    var withLabel = false
+
+    private var starredSizes: [String] { model.widgetStarSizes(jobId: row.id) }
+
+    var body: some View {
+        if row.isMine {
+            Menu {
+                ForEach(MonitorModel.widgetSizes, id: \.self) { size in
+                    Button {
+                        model.toggleWidgetStar(jobId: row.id, size: size)
+                    } label: {
+                        HStack {
+                            Image(systemName: starredSizes.contains(size) ? "checkmark" : "star")
+                                .font(.system(size: 9, weight: .semibold))
+                            Text("\(size.capitalized) widget")
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: starredSizes.isEmpty ? "star" : "star.fill")
+                        .font(.system(size: withLabel ? 7.5 : 9, weight: .semibold))
+                    if withLabel {
+                        Text("widget")
+                            .font(.system(size: 10, weight: .medium))
+                    }
+                }
+                .foregroundStyle(starredSizes.isEmpty ? Color.primary.opacity(0.4) : Vibe.orange)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Choose which widget size (small/medium/large) shows this job")
+        }
+    }
+}
+
 struct ListRowView: View {
     @ObservedObject var model: MonitorModel
     let row: JobRow
@@ -780,6 +825,7 @@ struct ListRowView: View {
                     .foregroundStyle(Color.primary.opacity(0.62))
                     .lineLimit(1)
             }
+            WidgetStarMenu(model: model, row: row)
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 8)
@@ -938,6 +984,7 @@ struct JobDetailView: View {
                         timeLeftChip(row)
                     }
                     extendMenu(row)
+                    WidgetStarMenu(model: model, row: row, withLabel: true)
                     if let feedback = model.extendFeedback, feedback.jobId == row.id {
                         HStack(spacing: 3) {
                             Image(systemName: "checkmark")

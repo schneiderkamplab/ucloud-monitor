@@ -169,22 +169,56 @@ final class MonitorModel: ObservableObject {
 
     // MARK: Widget feed
     //
-    // The widgets are configured per instance (Edit Widget → project/job),
-    // so they need data that is independent of the app's popover scope: a
-    // pin on a job in another project must still show that job. `widgetRows`
-    // carries the user's jobs across ALL projects (swept at a slower
-    // cadence; reused from the poll when the app is already in
-    // "Everything" scope), and a second follow stream serves the pinned
-    // job's live telemetry so its charts are really its own.
+    // The widgets are configured from the app (a star per widget size) or —
+    // as a fallback — per instance via Edit Widget. They need data that is
+    // independent of the popover's scope: a starred job in another project
+    // must still show up. `widgetRows` carries the user's jobs across ALL
+    // projects (swept at a slower cadence; reused from the poll when the
+    // app is already in "Everything" scope), and each starred/pinned job
+    // gets its own follow stream so its charts are really its own.
 
     /// The user's jobs across every project — the widget's data set.
     private var widgetRows: [JobRow] = []
     private var lastWidgetSweep = Date.distantPast
-    /// What the widget instances asked to feature (via the loopback server).
-    private var widgetPinnedJobId: String?
-    private var widgetPinnedProjectId: String?
-    private var widgetVizStream: VizStream?
-    private var widgetStreamCharts: [VizChart] = []
+    /// Widget-size → job id, starred in the app ("small", "medium", "large").
+    private var widgetStars: [String: String] = [:]
+    /// Widget-size → chart tab, last tapped in that widget's pills.
+    private var widgetTabs: [String: String] = [:]
+    /// Widget-size → Edit-Widget pin (job, project), as reported by the
+    /// extension. Stars beat pins; both beat the app's selection.
+    private var widgetPins: [String: (job: String?, project: String?)] = [:]
+    /// One follow stream per job the widgets need live charts for.
+    private var widgetStreams: [String: VizStream] = [:]
+    private var widgetChartsByJob: [String: [VizChart]] = [:]
+
+    static let widgetSizes = ["small", "medium", "large"]
+
+    /// Stars a job for a widget size (or clears that size's star when it is
+    /// already this job). Unlike the Edit-Widget sheet this is instant: the
+    /// next snapshot push carries it, no picker roundtrip involved.
+    func toggleWidgetStar(jobId: String, size: String) {
+        guard Self.widgetSizes.contains(size) else { return }
+        if widgetStars[size] == jobId {
+            widgetStars[size] = nil
+            if !DemoData.isActive {
+                UserDefaults.standard.removeObject(forKey: "widgetStar.\(size)")
+            }
+        } else {
+            widgetStars[size] = jobId
+            if !DemoData.isActive {
+                UserDefaults.standard.set(jobId, forKey: "widgetStar.\(size)")
+            }
+        }
+        mlog("widget star: \(size) → \(jobId)")
+        lastWidgetReload = .distantPast
+        syncWidgetStreams()
+        publishWidgetSnapshot()
+    }
+
+    /// Which sizes currently feature this job — for the row's star badge.
+    func widgetStarSizes(jobId: String) -> [String] {
+        Self.widgetSizes.filter { widgetStars[$0] == jobId }
+    }
 
     // MARK: Job guard (auto-stop idle jobs + finish notifications)
 
@@ -653,6 +687,22 @@ final class MonitorModel: ObservableObject {
         vizCharts.prefix(6).map { widgetChart($0) }
     }
 
+    /// The size's featured job as the app sees it: its star, else its
+    /// Edit-Widget pin — when that job still exists in the widget data set.
+    private func featuredForSize(_ size: String, in myRows: [JobRow]) -> String? {
+        if let star = widgetStars[size], myRows.contains(where: { $0.id == star }) { return star }
+        if let pin = widgetPins[size]?.job, myRows.contains(where: { $0.id == pin }) { return pin }
+        return nil
+    }
+
+    /// Live stream charts for a job — its own widget stream, or the app's
+    /// stream when the job happens to be the popover's selection.
+    private func liveCharts(jobId: String) -> [VizChart]? {
+        if jobId == vizStream?.jobId, !vizCharts.isEmpty { return vizCharts }
+        if let charts = widgetChartsByJob[jobId], !charts.isEmpty { return charts }
+        return nil
+    }
+
     private func widgetChart(_ chart: VizChart) -> WidgetChartSnapshot {
         WidgetChartSnapshot(
             tab: chart.tab,
@@ -664,57 +714,92 @@ final class MonitorModel: ObservableObject {
             yMinimum: chart.yMinimum)
     }
 
-    // MARK: Widget pin (Edit Widget → project/job)
+    // MARK: Widget reports (Edit Widget pin + tapped chart pills)
     //
-    // The extension reports its configuration over the loopback server; the
-    // app then streams the pinned job's telemetry in a second jobs.follow
-    // stream so the pinned widget shows THAT job's charts, not whatever the
-    // popover is looking at. Repeated reports with the same values are cheap.
+    // The extension reports over the loopback server: its Edit-Widget
+    // choice, and which chart tab was just tapped in its pills (interactive
+    // AppIntent — no app activation). Everything converges on a snapshot
+    // push; repeated identical reports are cheap.
 
-    func handleWidgetPin(projectId: String?, jobId: String?) {
-        guard widgetPinnedProjectId != projectId || widgetPinnedJobId != jobId else { return }
-        mlog("widget pin: job=\(jobId ?? "none") project=\(projectId ?? "any")")
-        widgetPinnedProjectId = projectId
-        widgetPinnedJobId = jobId
+    func handleWidgetReport(projectId: String?, jobId: String?, size: String?, tab: String?) {
+        guard let size, Self.widgetSizes.contains(size) else { return }
+        if tab != nil {
+            // A chart-pill tap in that widget: pin the tapped chart to this
+            // widget size (it stops following the app's tab; nil tab would
+            // mean "follow again", and the pills never send that).
+            guard tab != widgetTabs[size] else { return }
+            mlog("widget tab: \(size) → \(tab!)")
+            widgetTabs[size] = tab
+            if !DemoData.isActive {
+                UserDefaults.standard.set(tab!, forKey: "widgetTab.\(size)")
+            }
+        } else {
+            // An Edit-Widget report: this size's pin (job/project), or nils
+            // when the widget went back to unconfigured.
+            let current = widgetPins[size] ?? (nil, nil)
+            guard current.job != jobId || current.project != projectId else { return }
+            mlog("widget pin: \(size) job=\(jobId ?? "none") project=\(projectId ?? "any")")
+            widgetPins[size] = (jobId, projectId)
+            if !DemoData.isActive {
+                if let jobId {
+                    UserDefaults.standard.set(jobId, forKey: "widgetPin.\(size).job")
+                } else {
+                    UserDefaults.standard.removeObject(forKey: "widgetPin.\(size).job")
+                }
+                if let projectId {
+                    UserDefaults.standard.set(projectId, forKey: "widgetPin.\(size).project")
+                } else {
+                    UserDefaults.standard.removeObject(forKey: "widgetPin.\(size).project")
+                }
+            }
+        }
         lastWidgetReload = .distantPast
-        syncWidgetStream()
+        syncWidgetStreams()
         publishWidgetSnapshot()
     }
 
-    /// Starts/stops the widget's own follow stream so it serves exactly the
-    /// pinned job (nothing to stream when nothing is pinned or the pin is
-    /// not a running job — the widget then shows the row without charts).
-    private func syncWidgetStream() {
+    /// Starts/stops the widgets' follow streams so every starred or pinned
+    /// RUNNING job has live charts (capped — three sizes' worth).
+    private func syncWidgetStreams() {
         if DemoData.isActive { return }
-        guard let jobId = widgetPinnedJobId,
-              let row = widgetRows.first(where: { $0.id == jobId }),
-              row.isRunning else {
-            widgetVizStream?.stop()
-            widgetVizStream = nil
-            widgetStreamCharts = []
-            return
+        var wanted: [String] = Self.widgetSizes.compactMap { widgetStars[$0] }
+        wanted += Self.widgetSizes.compactMap { widgetPins[$0]?.job }
+
+        var targets: [JobRow] = []
+        for id in wanted where targets.count < 4 {
+            if let row = widgetRows.first(where: { $0.id == id }), row.isRunning,
+               !targets.contains(where: { $0.id == id }) {
+                targets.append(row)
+            }
         }
 
-        if let stream = widgetVizStream, stream.jobId == jobId { return }
-        widgetVizStream?.stop()
-
-        let client = client
-        let stream = VizStream(jobId: jobId, projectId: row.projectId) {
-            guard let config = ConfigStore.load(),
-                  let base = config.baseURL,
-                  let refresh = config.refreshToken else { return nil }
-            guard let token = try? await client.currentToken(base: base, refreshToken: refresh) else { return nil }
-            return (base, token, row.projectId)
+        let keep = Set(targets.map { $0.id })
+        for (id, stream) in widgetStreams where !keep.contains(id) {
+            stream.stop()
+            widgetStreams[id] = nil
+            widgetChartsByJob[id] = nil
         }
-        stream.onUpdate = { [weak self] in self?.widgetVizDidUpdate() }
-        widgetVizStream = stream
-        widgetStreamCharts = []
-        stream.start()
+        for row in targets where widgetStreams[row.id] == nil {
+            let client = self.client
+            let jobId = row.id
+            let projectId = row.projectId
+            let stream = VizStream(jobId: jobId, projectId: projectId) {
+                guard let config = ConfigStore.load(),
+                      let base = config.baseURL,
+                      let refresh = config.refreshToken else { return nil }
+                guard let token = try? await client.currentToken(base: base, refreshToken: refresh) else { return nil }
+                return (base, token, projectId)
+            }
+            stream.onUpdate = { [weak self] in self?.widgetVizDidUpdate(jobId: jobId) }
+            widgetStreams[jobId] = stream
+            widgetChartsByJob[jobId] = []
+            stream.start()
+        }
     }
 
-    private func widgetVizDidUpdate() {
-        guard let stream = widgetVizStream else { return }
-        widgetStreamCharts = stream.charts
+    private func widgetVizDidUpdate(jobId: String) {
+        guard let stream = widgetStreams[jobId] else { return }
+        widgetChartsByJob[jobId] = stream.charts
         publishWidgetSnapshot()
     }
 
@@ -725,7 +810,7 @@ final class MonitorModel: ObservableObject {
         if DemoData.isActive { return }
         if selectedProjectId == Scope.allProjects.rawValue {
             widgetRows = jobs
-            syncWidgetStream()
+            syncWidgetStreams()
             return
         }
         guard Date().timeIntervalSince(lastWidgetSweep) >= 60 else { return }
@@ -781,44 +866,45 @@ final class MonitorModel: ObservableObject {
                 isMine: (entry.job.owner?.createdBy ?? "") == username && username != nil)
         }
         mlog("widget sweep: \(widgetRows.count) jobs, mine=\(widgetRows.filter { $0.isMine }.count)")
-        // A pinned job may have just appeared (started since the last sweep).
-        syncWidgetStream()
+        // A starred or pinned job may have just appeared (started since the
+        // last sweep).
+        syncWidgetStreams()
     }
 
     private func publishWidgetSnapshot() {
-        // The widgets are glanceables for MY jobs, configured per instance —
-        // their data set is the user's jobs across ALL projects (never the
-        // popover's project scope or people filter). A widget that pinned a
-        // job features that job (with its own telemetry stream); the rest
-        // follow the app's selection.
+        // The widgets are glanceables for MY jobs, configured from the app:
+        // a star per widget size picks the featured job (with its own
+        // telemetry stream), and everything else follows the app's
+        // selection. Their data set is the user's jobs across ALL projects —
+        // never the popover's project scope or people filter.
         let myRows = (DemoData.isActive || widgetRows.isEmpty ? jobs : widgetRows).filter { $0.isMine }
-        var featuredId: String?
-        if let pin = widgetPinnedJobId, myRows.contains(where: { $0.id == pin }) {
-            featuredId = pin
-        } else if myRows.contains(where: { $0.id == featuredJobId }) {
-            featuredId = featuredJobId
-        }
+        let defaultFeatured: String? = myRows.contains(where: { $0.id == featuredJobId }) ? featuredJobId : nil
 
-        // The charts always belong to the featured job: a pinned job has its
-        // own stream, an unpinned one the app's selection (which is what the
-        // app's stream follows).
-        let charts: [WidgetChartSnapshot]
-        if let id = featuredId, id == widgetVizStream?.jobId {
-            charts = widgetStreamCharts.prefix(6).map { widgetChart($0) }
-        } else if featuredId == vizStream?.jobId {
-            charts = widgetCharts
-        } else {
-            charts = []
+        // Live charts per streamed job — the popover's selection plus every
+        // starred/pinned job the widgets feature.
+        var chartsByJob: [String: [WidgetChartSnapshot]] = [:]
+        if let id = vizStream?.jobId, !vizCharts.isEmpty {
+            chartsByJob[id] = Array(vizCharts.prefix(6)).map { widgetChart($0) }
+        }
+        for (id, charts) in widgetChartsByJob where !charts.isEmpty {
+            chartsByJob[id] = Array(charts.prefix(6)).map { widgetChart($0) }
         }
 
         var snapshot = WidgetSnapshot(
             updatedAt: Date().timeIntervalSince1970,
             environment: environmentURL,
             username: username,
-            featuredId: featuredId,
+            featuredId: defaultFeatured,
+            featuredSmall: featuredForSize("small", in: myRows),
+            featuredMedium: featuredForSize("medium", in: myRows),
+            featuredLarge: featuredForSize("large", in: myRows),
             jobs: [],
-            charts: charts,
+            charts: defaultFeatured.flatMap { chartsByJob[$0] } ?? [],
             selectedTab: vizSelectedTab)
+        snapshot.chartsByJob = chartsByJob
+        snapshot.selectedTabSmall = widgetTabs["small"]
+        snapshot.selectedTabMedium = widgetTabs["medium"]
+        snapshot.selectedTabLarge = widgetTabs["large"]
 
         for row in myRows {
             var job = WidgetJobSnapshot(
@@ -836,10 +922,8 @@ final class MonitorModel: ObservableObject {
                 gpuSeries: [],
                 projectId: row.projectId)
 
-            if row.id == featuredId {
-                enrichFromStream(
-                    &job,
-                    charts: row.id == widgetVizStream?.jobId ? widgetStreamCharts : vizCharts)
+            if let live = liveCharts(jobId: row.id) {
+                enrichFromStream(&job, charts: live)
             } else if let utilization = row.utilization {
                 job.cpuPercent = row.cpuPercent
                 job.memUsed = utilization.usedCapacity?.memory
@@ -967,12 +1051,24 @@ final class MonitorModel: ObservableObject {
                 self.refreshNow()
             }
         }
-        // The extension also REPORTS its Edit-Widget choice over the loopback
-        // channel, so the app can stream the pinned job's telemetry.
-        WidgetSnapshotServer.configHandler = { [weak self] project, job in
+        // The extension also REPORTS its Edit-Widget choice and tapped
+        // chart pills over the loopback channel, so the app can stream the
+        // starred/pinned job's telemetry and remember per-size tabs.
+        WidgetSnapshotServer.configHandler = { [weak self] project, job, size, tab in
             DispatchQueue.main.async {
-                self?.handleWidgetPin(projectId: project, jobId: job)
+                self?.handleWidgetReport(projectId: project, jobId: job, size: size, tab: tab)
             }
+        }
+        for size in Self.widgetSizes {
+            if let star = UserDefaults.standard.string(forKey: "widgetStar.\(size)") {
+                widgetStars[size] = star
+            }
+            if let tab = UserDefaults.standard.string(forKey: "widgetTab.\(size)") {
+                widgetTabs[size] = tab
+            }
+            widgetPins[size] = (
+                UserDefaults.standard.string(forKey: "widgetPin.\(size).job"),
+                UserDefaults.standard.string(forKey: "widgetPin.\(size).project"))
         }
     }
 

@@ -16,6 +16,22 @@ struct WidgetSnapshot: Codable {
     var username: String?
     /// The job the user picked (widget tap or popover selection), if any.
     var featuredId: String?
+    /// Per-size featured jobs, starred in the app (keyed by widget size).
+    /// A star means "this job in that widget" and beats every other
+    /// featured rule for that family; nil sizes follow the app's selection.
+    var featuredSmall: String?
+    var featuredMedium: String?
+    var featuredLarge: String?
+    /// Live charts per job (every job the app streams for the widgets' sake:
+    /// the popover's selection and each starred/pinned job). A widget looks
+    /// up its featured job here; `charts` remains the default featured
+    /// job's charts for the unconfigured case.
+    var chartsByJob: [String: [WidgetChartSnapshot]] = [:]
+    /// Per-size chart tab, last tapped in that size's pills ("cpu",
+    /// "memory", …); nil sizes follow the app's selected tab.
+    var selectedTabSmall: String?
+    var selectedTabMedium: String?
+    var selectedTabLarge: String?
     /// Current user filter as a short label ("all", "me" or a username) —
     /// shown on the widget's filter chip.
     var filterLabel: String?
@@ -255,14 +271,18 @@ enum SnapshotStore {
         url.deletingLastPathComponent().appendingPathComponent("widget-options.json")
     }
 
-    /// Tells the host what this widget instance is configured to show, so
-    /// the app can stream the pinned job's telemetry (empty values = the
-    /// widget follows the app's selection). Fire-and-forget: WidgetKit calls
-    /// the provider again on the next reload, which picks the charts up.
-    static func reportConfig(projectId: String?, jobId: String?) async {
-        var query = ""
-        if let projectId, !projectId.isEmpty { query += "project=\(projectId)" }
-        if let jobId, !jobId.isEmpty { query += (query.isEmpty ? "" : "&") + "job=\(jobId)" }
+    /// Tells the host what this widget shows: its size's Edit-Widget pin
+    /// (job/project) and/or the chart tab tapped in its pills. Independent
+    /// query params; the host applies per widget size. Fire-and-forget: the
+    /// app pushes a fresh snapshot and the next reload picks it up.
+    static func reportConfig(projectId: String?, jobId: String?, size: String?, tab: String?) async {
+        var parts: [String] = []
+        if let size, !size.isEmpty { parts.append("size=\(size)") }
+        if let projectId, !projectId.isEmpty { parts.append("project=\(projectId)") }
+        if let jobId, !jobId.isEmpty { parts.append("job=\(jobId)") }
+        if let tab, !tab.isEmpty { parts.append("tab=\(tab)") }
+        guard !parts.isEmpty else { return }
+        let query = parts.joined(separator: "&")
         for port in serverPorts {
             guard let url = URL(string: "http://127.0.0.1:\(port)/ucloud-widget/config\(query.isEmpty ? "" : "?" + query)") else { continue }
             var request = URLRequest(url: url)
