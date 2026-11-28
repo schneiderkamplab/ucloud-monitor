@@ -116,6 +116,25 @@ struct WidgetJobSnapshot: Codable {
     var gpuSeries: [Double] = []
     var memSeries: [Double] = []
     var netSeries: [Double] = []
+
+    /// The job's project id — lets the Edit-Widget project filter match
+    /// reliably even when two projects share a title.
+    var projectId: String?
+}
+
+/// One entry in the Edit-Widget pickers (project or job).
+struct WidgetOptionItem: Codable {
+    var id: String
+    var title: String
+    /// Context line shown under the title (project · state for jobs).
+    var detail: String?
+}
+
+/// What the Edit-Widget sheet offers: the user's jobs in the current
+/// snapshot and the workspace's projects.
+struct WidgetOptions: Codable {
+    var jobs: [WidgetOptionItem]
+    var projects: [WidgetOptionItem]
 }
 
 enum SnapshotStore {
@@ -230,6 +249,31 @@ enum SnapshotStore {
         guard let url = cacheURL, let data = try? Data(contentsOf: url),
               let snapshot = try? JSONDecoder().decode(WidgetSnapshot.self, from: data) else { return nil }
         return snapshot
+    }
+
+    static var optionsURL: URL {
+        url.deletingLastPathComponent().appendingPathComponent("widget-options.json")
+    }
+
+    /// The Edit-Widget pickers run inside the extension; they read the
+    /// options over the same loopback channel as the snapshot.
+    static func fetchOptions() async -> WidgetOptions? {
+        let deadline = Date().addingTimeInterval(3)
+        for port in serverPorts {
+            guard Date() < deadline else { break }
+            guard let url = URL(string: "http://127.0.0.1:\(port)/ucloud-widget/options") else { continue }
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 1.5
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            do {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { continue }
+                return try? JSONDecoder().decode(WidgetOptions.self, from: data)
+            } catch {
+                continue
+            }
+        }
+        return nil
     }
 }
 

@@ -35,6 +35,15 @@ fi
 rm -rf "$APP"
 mkdir -p "$BUILD_DIR"
 
+# Xcode's toolchain (for the App Intents metadata extraction step); optional —
+# without it the widget still works, it just has no Edit-Widget pickers.
+SDK_ROOT=$(xcrun -sdk macosx --show-sdk-path 2>/dev/null)
+SWIFT_FRONTEND=$(xcrun -find swift-frontend 2>/dev/null)
+
+cat > "$BUILD_DIR/const-extract-protocols.json" <<'EOF'
+["AnyResolverProviding","AppEntity","AppEnum","AppExtension","AppIntent","AppIntentsPackage","AppShortcutProviding","AppShortcutsProvider","AppUnionValue","AppUnionValueCasesProviding","DynamicMigration_v1","DynamicOptionsProvider","EntityQuery","ExtensionPointDefining","IntentValueQuery","Resolver","StaticMigration_v1","TransientEntity","_AssistantIntentsProvider","_GenerativeFunctionExtractable","_IntentValueRepresentable"]
+EOF
+
 # --- host app -------------------------------------------------------------
 mkdir -p "$APP/Contents/MacOS"
 
@@ -74,16 +83,38 @@ cp "$ROOT_DIR/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 mkdir -p "$APPEX/Contents/MacOS"
 
 compile_appex() {
-  swiftc \
-    -swift-version 5 \
-    -parse-as-library \
-    -application-extension \
-    -target "$1-apple-macos14.0" \
-    -O \
-    -o "$2" \
-    -Xlinker -e -Xlinker _NSExtensionMain \
-    "$ROOT_DIR/Widget/UCloudWidget.swift" \
-    "$ROOT_DIR/Sources/WidgetSnapshot.swift"
+  # The swiftc driver drops compile-time const values in link mode, and
+  # appintentsmetadataprocessor needs them to extract the App Intents
+  # metadata (Edit-Widget configuration). So: frontend compiles the object
+  # (emitting const values), then the driver links.
+  local FE="${SWIFT_FRONTEND:-}"
+  if [ -n "$FE" ]; then
+    "$FE" \
+      -sdk "$SDK_ROOT" \
+      -target "$1-apple-macos14.0" \
+      -module-name UCloudWidget \
+      -swift-version 5 \
+      -parse-as-library \
+      -application-extension \
+      -O \
+      -const-gather-protocols-list "$BUILD_DIR/const-extract-protocols.json" \
+      -emit-const-values-path "$BUILD_DIR/appex-$1.swiftconstvalues" \
+      -c "$ROOT_DIR/Widget/UCloudWidget.swift" \
+        "$ROOT_DIR/Sources/WidgetSnapshot.swift" \
+      -o "$BUILD_DIR/appex-$1.o" || return 1
+    swiftc -target "$1-apple-macos14.0" -module-name UCloudWidget -Xlinker -e -Xlinker _NSExtensionMain -o "$2" "$BUILD_DIR/appex-$1.o"
+  else
+    swiftc \
+      -swift-version 5 \
+      -parse-as-library \
+      -application-extension \
+      -target "$1-apple-macos14.0" \
+      -O \
+      -o "$2" \
+      -Xlinker -e -Xlinker _NSExtensionMain \
+      "$ROOT_DIR/Widget/UCloudWidget.swift" \
+      "$ROOT_DIR/Sources/WidgetSnapshot.swift"
+  fi
 }
 
 if [ "$UNIVERSAL" = "1" ]; then
@@ -151,6 +182,38 @@ cat > "$BUILD_DIR/widget.entitlements" <<'EOF'
 </dict>
 </plist>
 EOF
+
+# --- App Intents metadata ---------------------------------------------------
+# WidgetKit only offers "Edit Widget" when the extension carries App Intents
+# metadata; Xcode generates it with appintentsmetadataprocessor, which we run
+# by hand here (once — the output is architecture-independent). Runs BEFORE
+# signing: adding files to a signed bundle invalidates its resource seal.
+if [ -n "$SIGN_IDENTITY_NAME" ]; then
+  cat > "$BUILD_DIR/appex-source-list" <<EOF
+$ROOT_DIR/Widget/UCloudWidget.swift
+$ROOT_DIR/Sources/WidgetSnapshot.swift
+EOF
+  echo "$BUILD_DIR/appex-arm64.swiftconstvalues" > "$BUILD_DIR/appex-constvals-list"
+  XCODE_BUILD=$(xcodebuild -version 2>/dev/null | awk '/^Build:/ {print $2}')
+  PROCESSOR=$(xcrun -find appintentsmetadataprocessor 2>/dev/null)
+  if [ -n "$PROCESSOR" ]; then
+    "$PROCESSOR" \
+      --toolchain-dir "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain" \
+      --module-name UCloudWidget \
+      --sdk-root "$SDK_ROOT" \
+      --xcode-version "$XCODE_BUILD" \
+      --platform-family macOS \
+      --deployment-target 14.0 \
+      --target-triple arm64-apple-macos14.0 \
+      --bundle-identifier dk.ucloud.monitor.widget \
+      --output "$APPEX/Contents/Resources" \
+      --binary-file "$APPEX/Contents/MacOS/ucloud-widget" \
+      --source-file-list "$BUILD_DIR/appex-source-list" \
+      --swift-const-vals-list "$BUILD_DIR/appex-constvals-list" \
+      --compile-time-extraction --deployment-aware-processing --no-app-shortcuts-localization \
+      --force 2>&1 | grep -E "error|Extracted no" | head -4
+  fi
+fi
 
 # --- signing, inside out ----------------------------------------------------
 codesign --force --sign "$SIGN_IDENTITY" --entitlements "$BUILD_DIR/widget.entitlements" "$APPEX" >/dev/null

@@ -673,7 +673,8 @@ final class MonitorModel: ObservableObject {
                 memUsed: nil, memTotal: nil, vramUsed: nil, vramTotal: nil,
                 netIn: nil, netOut: nil,
                 cpuSeries: history[row.id] ?? [],
-                gpuSeries: [])
+                gpuSeries: [],
+                projectId: row.projectId)
 
             if row.id == featuredId {
                 enrichFromStream(&job)
@@ -689,6 +690,24 @@ final class MonitorModel: ObservableObject {
 
         lastSnapshot = snapshot
         SnapshotStore.write(snapshot)
+
+        // The Edit-Widget pickers read this over the loopback server.
+        let options = WidgetOptions(
+            jobs: snapshot.jobs.map { row in
+                WidgetOptionItem(
+                    id: row.id,
+                    title: row.title,
+                    detail: [row.project, row.state.lowercased().replacingOccurrences(of: "_", with: " ")]
+                        .compactMap { $0 }
+                        .filter { !$0.isEmpty }
+                        .joined(separator: " · "))
+            },
+            projects: projects.map { project in
+                WidgetOptionItem(id: project.id, title: project.title ?? project.id, detail: nil)
+            })
+        if let data = try? JSONEncoder().encode(options) {
+            try? data.write(to: SnapshotStore.optionsURL, options: .atomic)
+        }
         nudgeWidgetKit()
     }
 

@@ -1,5 +1,6 @@
 import SwiftUI
 import WidgetKit
+import AppIntents
 
 // MARK: - Timeline
 
@@ -8,22 +9,22 @@ struct SnapshotEntry: TimelineEntry {
     let snapshot: WidgetSnapshot?
 }
 
-struct SnapshotProvider: TimelineProvider {
+struct SnapshotProvider: AppIntentTimelineProvider {
     func placeholder(in context: Context) -> SnapshotEntry {
         SnapshotEntry(date: Date(), snapshot: SnapshotStore.load() ?? sample)
     }
 
-    func getSnapshot(in context: Context, completion: @escaping (SnapshotEntry) -> Void) {
-        completion(SnapshotEntry(date: Date(), snapshot: SnapshotStore.load() ?? sample))
+    func snapshot(for configuration: WidgetContentIntent, in context: Context) async -> SnapshotEntry {
+        SnapshotEntry(date: Date(), snapshot: Self.applying(configuration, to: SnapshotStore.load()) ?? sample)
     }
 
-    func getTimeline(in context: Context, completion: @escaping (Timeline<SnapshotEntry>) -> Void) {
+    func timeline(for configuration: WidgetContentIntent, in context: Context) async -> Timeline<SnapshotEntry> {
         // The host app pushes fresh snapshots and calls reloadTimelines —
         // those are the budget-limited updates. The extra minute-spaced
         // entries ride on top for free: WidgetKit swaps timeline entries
         // locally without spending budget, which keeps the countdown chips
         // ("2h 14m left") and the expired flag ticking between reloads.
-        let snapshot = SnapshotStore.load()
+        let snapshot = Self.applying(configuration, to: SnapshotStore.load())
         let start = Date()
         let span = 40
         let entries = (0...span).map { step in
@@ -31,7 +32,31 @@ struct SnapshotProvider: TimelineProvider {
         }
         // Safety net when the app is not running (it can't fetch anyway —
         // entries would only get staler).
-        completion(Timeline(entries: entries, policy: .after(start.addingTimeInterval(Double(span + 1) * 60))))
+        return Timeline(entries: entries, policy: .after(start.addingTimeInterval(Double(span + 1) * 60)))
+    }
+
+    /// Narrows the snapshot to what this widget instance was configured to
+    /// show (long-press → Edit Widget): the chosen project filters the job
+    /// list, the chosen job becomes the featured one. Without a
+    /// configuration the widget follows the app's selection, as before.
+    private static func applying(_ intent: WidgetContentIntent, to snapshot: WidgetSnapshot?) -> WidgetSnapshot? {
+        guard var snapshot else { return snapshot }
+        if let project = intent.project {
+            let rows = snapshot.jobs.filter { $0.projectId == project.id }
+            snapshot.jobs = rows.isEmpty
+                // Tolerate snapshots written before the projectId field:
+                // fall back to matching the project's display title.
+                ? snapshot.jobs.filter { $0.project == project.title }
+                : rows
+            if snapshot.featuredId.map({ id in !snapshot.jobs.contains { $0.id == id } }) ?? true {
+                snapshot.featuredId = snapshot.jobs.first { $0.state == "RUNNING" }?.id
+                    ?? snapshot.jobs.first?.id
+            }
+        }
+        if let job = intent.job, snapshot.jobs.contains(where: { $0.id == job.id }) {
+            snapshot.featuredId = job.id
+        }
+        return snapshot
     }
 
     private var sample: WidgetSnapshot {
@@ -66,11 +91,78 @@ struct SnapshotProvider: TimelineProvider {
     }
 }
 
+// MARK: - Edit-Widget configuration
+//
+// Long-press the widget → "Edit Widget": pick a project and/or a job and
+// this widget instance shows just that. The pickers read their options from
+// the host app's loopback server (the extension can fetch, it just can't
+// read any file of the host's). Unconfigured widgets keep following the
+// app's selection.
+
+struct WidgetJobEntity: AppEntity {
+    static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "UCloud job")
+    static let defaultQuery = WidgetJobQuery()
+
+    var id: String
+    var title: String
+    var detail: String
+
+    var displayRepresentation: DisplayRepresentation {
+        DisplayRepresentation(title: "\(title)", subtitle: detail.isEmpty ? nil : "\(detail)")
+    }
+}
+
+struct WidgetJobQuery: EntityQuery {
+    func entities(for identifiers: [String]) async throws -> [WidgetJobEntity] {
+        guard let options = await SnapshotStore.fetchOptions() else { return [] }
+        return options.jobs.filter { identifiers.contains($0.id) }
+            .map { WidgetJobEntity(id: $0.id, title: $0.title, detail: $0.detail ?? "") }
+    }
+
+    func suggestedEntities() async throws -> [WidgetJobEntity] {
+        guard let options = await SnapshotStore.fetchOptions() else { return [] }
+        return options.jobs.map { WidgetJobEntity(id: $0.id, title: $0.title, detail: $0.detail ?? "") }
+    }
+}
+
+struct WidgetProjectEntity: AppEntity {
+    static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "UCloud project")
+    static let defaultQuery = WidgetProjectQuery()
+
+    var id: String
+    var title: String
+
+    var displayRepresentation: DisplayRepresentation {
+        DisplayRepresentation(title: "\(title)")
+    }
+}
+
+struct WidgetProjectQuery: EntityQuery {
+    func entities(for identifiers: [String]) async throws -> [WidgetProjectEntity] {
+        guard let options = await SnapshotStore.fetchOptions() else { return [] }
+        return options.projects.filter { identifiers.contains($0.id) }
+            .map { WidgetProjectEntity(id: $0.id, title: $0.title) }
+    }
+
+    func suggestedEntities() async throws -> [WidgetProjectEntity] {
+        guard let options = await SnapshotStore.fetchOptions() else { return [] }
+        return options.projects.map { WidgetProjectEntity(id: $0.id, title: $0.title) }
+    }
+}
+
+struct WidgetContentIntent: WidgetConfigurationIntent {
+    static let title: LocalizedStringResource = "Widget content"
+    static let description = IntentDescription("Choose which project and job this widget shows.")
+
+    @Parameter(title: "Project") var project: WidgetProjectEntity?
+    @Parameter(title: "Job") var job: WidgetJobEntity?
+}
+
 // MARK: - Widget
 
 struct UCloudJobsWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "UCloudJobs", provider: SnapshotProvider()) { entry in
+        AppIntentConfiguration(kind: "UCloudJobs", intent: WidgetContentIntent.self, provider: SnapshotProvider()) { entry in
             WidgetRootView(snapshot: entry.snapshot)
         }
         .configurationDisplayName("UCloud jobs")

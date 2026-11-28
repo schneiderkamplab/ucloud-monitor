@@ -75,7 +75,10 @@ detection works on production even though `retrieveUtilization` does not.
 - **WidgetKit widget** ("UCloud jobs", small/medium/large): a glanceable of
   **your** jobs — the featured job's live chart plus the other running ones —
   styled after the stock Notification-Centre widgets (glass, big hero number,
-  colored-dot rows, mini plot). No scope or people pickers on the widget; the
+  colored-dot rows, mini plot). Long-press the widget → **Edit Widget** to pin
+  a specific project and/or job to that widget instance (unconfigured widgets
+  follow the app's selection; the pickers list the jobs currently in the
+  app's data set — keep the app on "all projects" to see every job). The
   full overview lives in the menu-bar app. Add it from Notification Center →
   Edit Widgets, or right-click the desktop → Edit Widgets. Freshness: the app
   asks WidgetKit to reload after every poll (≥5 s apart) and pre-schedules a

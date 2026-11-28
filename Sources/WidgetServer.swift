@@ -31,7 +31,7 @@ enum WidgetSnapshotServer {
             // forever in its accept loop, the taken ones return false and
             // move us to the next port.
             for port in ports {
-                listen(port: port)
+                _ = listen(port: port)
             }
         }
     }
@@ -83,7 +83,9 @@ enum WidgetSnapshotServer {
         var buffer = [UInt8](repeating: 0, count: 4096)
         var received = 0
         while received < buffer.count {
-            let n = recv(connection, &buffer + received, buffer.count - received, 0)
+            let n = buffer.withUnsafeMutableBytes { raw in
+                recv(connection, raw.baseAddress!.advanced(by: received), raw.count - received, 0)
+            }
             guard n > 0 else { return }
             received += n
             if hasHeaderTerminator(buffer, upTo: received) { break }
@@ -100,6 +102,13 @@ enum WidgetSnapshotServer {
                 return
             }
             logger.info("served snapshot (\(data.count) B) on port \(port)")
+            respond(connection: connection, status: "200 OK", type: "application/json", body: data)
+        case "/ucloud-widget/options":
+            guard let data = try? Data(contentsOf: SnapshotStore.optionsURL) else {
+                respond(connection: connection, status: "503 Service Unavailable", type: "text/plain", body: Data("no options".utf8))
+                return
+            }
+            logger.info("served options (\(data.count) B) on port \(port)")
             respond(connection: connection, status: "200 OK", type: "application/json", body: data)
         case "/ucloud-widget/ping":
             respond(connection: connection, status: "200 OK", type: "text/plain", body: Data("ucloud-monitor".utf8))
