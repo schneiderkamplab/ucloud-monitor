@@ -517,14 +517,19 @@ struct MediumWidgetView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 5) {
                         Circle()
-                            .fill(stateColor(job.state))
+                            .fill(isJobExpired(job.expiresAt) ? Color.red : stateColor(job.state))
                             .frame(width: 6, height: 6)
                         Text(job.title)
                             .font(.system(size: 12, weight: .semibold))
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        ProjectChip(label: snapshot.projectLabel)
+                        if let left = timeLeft(job.expiresAt) {
+                            Text(left)
+                                .font(.system(size: 8.5, weight: isJobExpired(job.expiresAt) ? .semibold : .regular))
+                                .foregroundStyle(isJobExpired(job.expiresAt) ? Color.red : Color.secondary)
+                                .lineLimit(1)
+                        }
                     }
                     if job.state == "RUNNING" {
                         if !snapshot.charts.isEmpty {
@@ -546,19 +551,15 @@ struct MediumWidgetView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
                 Divider()
 
                 VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 4) {
-                        Text("OTHER JOBS")
-                            .font(.system(size: 7.5, weight: .semibold))
-                            .tracking(1.0)
-                            .foregroundStyle(.secondary)
-                        Spacer(minLength: 2)
-                        FilterChip(label: snapshot.filterLabel)
-                    }
+                    Text("OTHER JOBS")
+                        .font(.system(size: 7.5, weight: .semibold))
+                        .tracking(1.0)
+                        .foregroundStyle(.secondary)
                     let others = snapshot.jobs.filter { $0.id != job.id }.prefix(4)
                     if others.isEmpty {
                         Text("—")
@@ -566,43 +567,26 @@ struct MediumWidgetView: View {
                             .foregroundStyle(.secondary)
                     }
                     ForEach(Array(others), id: \.id) { other in
-                        Link(destination: jobSelectURL(other)) {
-                            HStack(spacing: 5) {
-                                Circle()
-                                    .fill(stateColor(other.state))
-                                    .frame(width: 5, height: 5)
-                                Text(other.title)
-                                    .font(.system(size: 10, weight: .medium))
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                Spacer(minLength: 2)
-                                if other.isMine {
-                                    Text("you")
-                                        .font(.system(size: 7, weight: .bold))
-                                        .foregroundStyle(.orange)
-                                }
-                            }
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(isJobExpired(other.expiresAt) ? Color.red : stateColor(other.state))
+                                .frame(width: 5, height: 5)
+                            Text(other.title)
+                                .font(.system(size: 10, weight: .medium))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 2)
                         }
                     }
                     Spacer(minLength: 0)
                 }
                 .frame(width: 130, alignment: .leading)
             }
-            // No .widgetURL (same macOS interception issue as the large
-            // widget) — the Links handle every interaction.
-        } else if let snapshot = snapshot {
-            // Same rule as the large widget: keep the chips visible in the
-            // empty state, so cycling can never strand the user.
+        } else if snapshot != nil {
             VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 5) {
-                    Text("No active jobs")
-                        .font(.system(size: 12, weight: .semibold))
-                        .lineLimit(1)
-                    Spacer(minLength: 6)
-                    ProjectChip(label: snapshot.projectLabel)
-                    FilterChip(label: snapshot.filterLabel)
-                }
-                Text("Nothing running in this scope — tap a chip to switch views.")
+                Text("No active jobs")
+                    .font(.system(size: 12, weight: .semibold))
+                Text("Your jobs appear here as soon as one starts.")
                     .font(.system(size: 9))
                     .foregroundStyle(Color.primary.opacity(0.55))
                 Spacer(minLength: 0)
@@ -622,12 +606,7 @@ struct LargeWidgetView: View {
     let snapshot: WidgetSnapshot?
 
     var body: some View {
-        if let snapshot = snapshot, snapshot.filterIsAll == true, !snapshot.jobs.isEmpty {
-            // "All users" filter: an overview of every listed job, not one
-            // featured job — a single deep dive misreads as "this is the
-            // state of the world" when everyone's jobs are in scope.
-            LargeOverviewView(snapshot: snapshot)
-        } else if let snapshot = snapshot, let job = snapshot.featured {
+        if let snapshot = snapshot, let job = snapshot.featured {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     Circle()
@@ -638,12 +617,6 @@ struct LargeWidgetView: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    // One scope chip that cycles personal → projects → all on
-                    // tap — WidgetKit has no real dropdown menus, so this is
-                    // the widget-native pattern (same as the medium widget).
-                    // The full picker lives in the popover's scope menu.
-                    ProjectChip(label: snapshot.projectLabel)
-                    FilterChip(label: snapshot.filterLabel)
                     if let left = timeLeft(job.expiresAt) {
                         Text(left)
                             .font(.system(size: 9, weight: isJobExpired(job.expiresAt) ? .semibold : .regular))
@@ -651,10 +624,10 @@ struct LargeWidgetView: View {
                             .lineLimit(1)
                     }
                 }
-                // Whose job this is — right under the title, like the
-                // popover's detail line ("terminal-ubuntu · by Federico…").
-                if let ownerLine = ownerLine(job) {
-                    Text(ownerLine)
+                // Where the job lives — the one context line the widget keeps
+                // (everything else lives in the popover).
+                if let project = job.project, !project.isEmpty {
+                    Text(project)
                         .font(.system(size: 9.5))
                         .foregroundStyle(Color.primary.opacity(0.6))
                         .lineLimit(1)
@@ -707,56 +680,38 @@ struct LargeWidgetView: View {
                             .foregroundStyle(Color.primary.opacity(0.62))
                     }
                     ForEach(Array(others), id: \.id) { other in
-                        Link(destination: jobSelectURL(other)) {
-                            HStack(spacing: 5) {
-                                Circle()
-                                    .fill(stateColor(other.state))
-                                    .frame(width: 5, height: 5)
-                                Text(other.title)
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                Text(other.project ?? "")
-                                    .font(.system(size: 9))
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(isJobExpired(other.expiresAt) ? Color.red : stateColor(other.state))
+                                .frame(width: 5, height: 5)
+                            Text(other.title)
+                                .font(.system(size: 10.5, weight: .medium))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Text(other.project ?? "")
+                                .font(.system(size: 9))
+                                .foregroundStyle(Color.primary.opacity(0.55))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 2)
+                            if other.state != "RUNNING" {
+                                Text(other.state.replacingOccurrences(of: "_", with: " ").lowercased())
+                                    .font(.system(size: 8.5))
                                     .foregroundStyle(Color.primary.opacity(0.55))
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                Spacer(minLength: 2)
-                                if other.isMine {
-                                    Text("you")
-                                        .font(.system(size: 7, weight: .bold))
-                                        .foregroundStyle(.orange)
-                                }
-                                if other.state != "RUNNING" {
-                                    Text(other.state.replacingOccurrences(of: "_", with: " ").lowercased())
-                                        .font(.system(size: 8.5))
-                                        .foregroundStyle(Color.primary.opacity(0.55))
-                                }
                             }
                         }
                     }
                 }
                 Spacer(minLength: 0)
             }
-            // NOTE: no .widgetURL here — on macOS it intercepts every tap and
-            // swallows the pill/row/chip Links. All interaction goes through
-            // the Links.
-        } else if let snapshot = snapshot {
-            // The current scope/filter has no jobs — but the chips must stay
-            // visible: otherwise cycling can strand the user here with no
-            // way back from the widget itself.
+        } else if snapshot != nil {
             VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Text("No active jobs")
-                        .font(.system(size: 14, weight: .semibold))
-                        .lineLimit(1)
-                    Spacer(minLength: 6)
-                    ProjectChip(label: snapshot.projectLabel)
-                    FilterChip(label: snapshot.filterLabel)
-                }
-                Text("Nothing running in this scope — tap the scope or people chip to switch views.")
+                Text("No active jobs")
+                    .font(.system(size: 14, weight: .semibold))
+                Text("Your jobs appear here as soon as one starts — the full overview lives in the menu-bar app.")
                     .font(.system(size: 9.5))
                     .foregroundStyle(Color.primary.opacity(0.55))
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
         } else {
@@ -768,224 +723,7 @@ struct LargeWidgetView: View {
     }
 }
 
-/// "All users" overview: one compact row per listed job — state dot, title,
-/// owner, time left and the two headline utilization numbers — instead of the
-/// single featured-job deep dive. Tapping a row opens that job in the
-/// popover; the chips keep their cycle behavior (tap the "all" chip to switch
-/// to a specific view, which returns to the featured-job layout).
-struct LargeOverviewView: View {
-    let snapshot: WidgetSnapshot
-
-    private var runningCount: Int {
-        snapshot.jobs.filter { $0.state == "RUNNING" }.count
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text(runningCount > 0 ? "\(runningCount) running" : "\(snapshot.jobs.count) jobs")
-                    .font(.system(size: 14, weight: .semibold))
-                    .lineLimit(1)
-                Spacer(minLength: 6)
-                ProjectChip(label: snapshot.projectLabel)
-                FilterChip(label: snapshot.filterLabel)
-            }
-            let rows = snapshot.jobs.prefix(6)
-            VStack(alignment: .leading, spacing: 5) {
-                ForEach(Array(rows), id: \.id) { job in
-                    JobOverviewRow(job: job)
-                }
-                let hidden = snapshot.jobs.count - rows.count
-                if hidden > 0 {
-                    Text("+\(hidden) more")
-                        .font(.system(size: 9))
-                        .foregroundStyle(Color.primary.opacity(0.5))
-                        .padding(.leading, 12)
-                }
-            }
-            .frame(maxHeight: .infinity, alignment: .top)
-            // Anchors the bottom edge so few jobs don't leave the widget
-            // feeling half-drawn.
-            HStack(spacing: 4) {
-                let owners = Set(snapshot.jobs.compactMap { $0.owner }).count
-                Text(owners > 0 ? "\(owners) owners" : "your jobs")
-                Text("·")
-                Text("updated " + Self.timeFormatter.string(from: Date(timeIntervalSince1970: snapshot.updatedAt)))
-            }
-            .font(.system(size: 8.5))
-            .foregroundStyle(Color.primary.opacity(0.5))
-        }
-    }
-
-    private static let timeFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm"
-        return formatter
-    }()
-}
-
-private struct JobOverviewRow: View {
-    let job: WidgetJobSnapshot
-
-    var body: some View {
-        Link(destination: jobSelectURL(job)) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(isJobExpired(job.expiresAt) ? Color.red : stateColor(job.state))
-                        .frame(width: 7, height: 7)
-                    Text(job.title)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 6)
-                    if isJobExpired(job.expiresAt) {
-                        Text("expired")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(Color.red)
-                    } else if let left = timeLeft(job.expiresAt) {
-                        Text(left)
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(Color.primary.opacity(0.62))
-                            .monospacedDigit()
-                    } else if job.state == "IN_QUEUE" {
-                        Text("queued")
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(Color.primary.opacity(0.5))
-                    }
-                }
-                HStack(spacing: 5) {
-                    if let owner = ownerLine(job) {
-                        Text(owner)
-                            .font(.system(size: 9))
-                            .foregroundStyle(Color.primary.opacity(0.6))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    Spacer(minLength: 6)
-                    if let cpu = job.cpuPercent {
-                        metric("CPU", cpu, color: .blue)
-                    }
-                    if let gpu = job.gpuPercent {
-                        metric("GPU", gpu, color: .pink)
-                    }
-                }
-            }
-            .padding(.vertical, 4)
-        }
-    }
-
-    private func metric(_ label: String, _ value: Double, color: Color) -> some View {
-        HStack(spacing: 2.5) {
-            Text(label)
-                .font(.system(size: 8, weight: .semibold))
-                .foregroundStyle(color.opacity(0.8))
-            Text(String(format: "%.0f%%", value))
-                .font(.system(size: 9, weight: .semibold, design: .rounded).monospacedDigit())
-                .foregroundStyle(color)
-        }
-    }
-}
-
 // MARK: - Pieces
-
-/// Tappable chip that cycles the user filter (all → me → each user).
-/// The label comes from the snapshot; the tap asks the app to advance it.
-/// A specific filter ("me" or a username) tints the chip, so the current
-/// viewing context reads at a glance; "all" stays neutral.
-struct FilterChip: View {
-    let label: String?
-
-    var body: some View {
-        if let label = label {
-            let active = label != "all"
-            Link(destination: URL(string: "ucloud-monitor://filter/cycle")!) {
-                HStack(spacing: 3) {
-                    Image(systemName: "person.2")
-                        .font(.system(size: 6.5, weight: .semibold))
-                    Text(label)
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .lineLimit(1)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 5.5, weight: .bold))
-                }
-                .foregroundStyle(active ? Color.blue : .primary.opacity(0.75))
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2.5)
-                .background(Capsule().fill(active ? Color.blue.opacity(0.18) : Color.primary.opacity(0.08)))
-            }
-        }
-    }
-}
-
-/// Project-scope chip row — the closest a widget gets to a dropdown:
-/// every scope is directly tappable, the current one highlighted.
-struct ProjectChipsRow: View {
-    let projects: [WidgetProjectRef]?
-
-    var body: some View {
-        if let projects = projects, projects.count > 1 {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 5) {
-                    chips(projects)
-                }
-                // Two tidy rows when one line can't hold every scope.
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 5) {
-                        chips(Array(projects.prefix((projects.count + 1) / 2)))
-                    }
-                    HStack(spacing: 5) {
-                        chips(Array(projects.suffix(projects.count / 2)))
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func chips(_ refs: [WidgetProjectRef]) -> some View {
-        ForEach(refs, id: \.id) { ref in
-            Link(destination: URL(string: "ucloud-monitor://project/" + ref.id)!) {
-                Text(ref.label)
-                    .font(.system(size: 9, weight: ref.isCurrent ? .bold : .medium))
-                    .lineLimit(1)
-                    .foregroundStyle(ref.isCurrent ? Color.primary : Color.primary.opacity(0.66))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3.5)
-                    .background(
-                        Capsule().fill(
-                            ref.isCurrent
-                                ? Color.accentColor.opacity(0.28)
-                                : Color.primary.opacity(0.08)))
-            }
-        }
-    }
-}
-
-/// Project-scope chip: tapping cycles personal → projects → everything.
-struct ProjectChip: View {
-    let label: String?
-
-    var body: some View {
-        if let label = label {
-            Link(destination: URL(string: "ucloud-monitor://project/cycle")!) {
-                HStack(spacing: 3) {
-                    Image(systemName: "folder")
-                        .font(.system(size: 6.5, weight: .semibold))
-                    Text(label)
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .lineLimit(1)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 5.5, weight: .bold))
-                }
-                .foregroundStyle(.primary.opacity(0.75))
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2.5)
-                .background(Capsule().fill(Color.primary.opacity(0.08)))
-            }
-        }
-    }
-}
 
 private func stateColor(_ state: String) -> Color {
     switch state {
@@ -993,15 +731,6 @@ private func stateColor(_ state: String) -> Color {
     case "IN_QUEUE": return .orange
     default: return .gray
     }
-}
-
-/// "by MariusOrtega" / "your job" — the owner line under the widget title,
-/// so it's always obvious whose job is on display.
-private func ownerLine(_ job: WidgetJobSnapshot) -> String? {
-    if job.isMine { return "your job" }
-    guard let owner = job.owner, !owner.isEmpty else { return nil }
-    let short = owner.split(separator: "#").first.map(String.init) ?? owner
-    return "by " + short
 }
 
 private func formatGib(_ bytes: Double) -> String {

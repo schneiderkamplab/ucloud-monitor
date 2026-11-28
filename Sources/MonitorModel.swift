@@ -523,55 +523,6 @@ final class MonitorModel: ObservableObject {
         publishWidgetSnapshot()
     }
 
-    /// Short label for the current user filter, shown on the widget chip.
-    private var filterLabel: String {
-        switch userFilter {
-        case .all: return "all"
-        case .onlyMe: return "me"
-        case .user(let name): return name.split(separator: "#").first.map(String.init) ?? name
-        }
-    }
-
-    /// Short label for the current project scope, shown on the widget chip.
-    var projectLabel: String {
-        if selectedProjectId == Scope.allProjects.rawValue { return "all" }
-        if let id = selectedProjectId, let project = projects.first(where: { $0.id == id }) {
-            let title = project.title ?? id
-            return String(title.split(separator: " ").first ?? Substring(title))
-        }
-        if selectedProjectId != nil { return "project" }
-        return "personal"
-    }
-
-    /// The widget's project chip cycles: personal → each project →
-    /// everything → back to personal.
-    func cycleProject() {
-        var order: [String?] = [nil]
-        order += projects.map { $0.id }
-        order.append(Scope.allProjects.rawValue)
-        let index = order.firstIndex(where: { $0 == selectedProjectId }) ?? 0
-        let next = order[(index + 1) % order.count]
-        // A user-initiated change should reach the widget without waiting
-        // out the coalescing window.
-        lastWidgetReload = .distantPast
-        selectProject(id: next)
-    }
-
-    /// The widget's filter chip cycles: all users → me → each user with
-    /// active jobs → back to all.
-    func cycleUserFilter() {
-        let order: [UserFilter] = [.all, .onlyMe] + users.map { UserFilter.user($0) }
-        guard !order.isEmpty else { return }
-        let current: UserFilter = userFilter
-        let index = order.firstIndex(where: { $0 == current }) ?? order.count - 1
-        let next = order[(index + 1) % order.count]
-        selectUser(next)
-        // A user-initiated change should reach the widget without waiting
-        // out the coalescing window.
-        lastWidgetReload = .distantPast
-        refreshNow()
-    }
-
     /// The widget's chart tab pills set the same selection the popover uses.
     func selectVizTab(_ tab: String) {
         guard vizCharts.contains(where: { $0.tab == tab }), vizSelectedTab != tab else { return }
@@ -592,13 +543,6 @@ final class MonitorModel: ObservableObject {
         switch action {
         case "select" where !argument.isEmpty:
             selectFeatured(id: argument)
-        case "filter" where argument == "cycle":
-            cycleUserFilter()
-        case "project" where argument == "cycle":
-            cycleProject()
-        case "project" where !argument.isEmpty:
-            // Direct pick from the widget's chip row.
-            selectProject(id: argument == "personal" ? nil : argument)
         case "tab" where !argument.isEmpty:
             selectVizTab(argument)
         case "vscode" where !argument.isEmpty:
@@ -700,56 +644,23 @@ final class MonitorModel: ObservableObject {
     }
 
     private func publishWidgetSnapshot() {
+        // The widgets are glanceables for MY jobs — no scope or people
+        // selectors, the full overview lives in the popover. They follow the
+        // app's workspace scope (that's the data set fetched), but never its
+        // people filter, and a job someone else selected never becomes the
+        // featured one here.
+        let myRows = jobs.filter { $0.isMine }
+        let featuredId = myRows.contains { $0.id == featuredJobId } ? featuredJobId : nil
         var snapshot = WidgetSnapshot(
             updatedAt: Date().timeIntervalSince1970,
             environment: environmentURL,
             username: username,
-            featuredId: featuredJobId,
-            filterLabel: filterLabel,
-            projectLabel: projectLabel,
+            featuredId: featuredId,
             jobs: [],
             charts: widgetCharts,
-            selectedTab: vizSelectedTab,
-            filterIsAll: userFilter == .all)
+            selectedTab: vizSelectedTab)
 
-        // Selectable scopes for the widget's chip row: personal, each
-        // project (capped), then everything.
-        var refs: [WidgetProjectRef] = [WidgetProjectRef(id: "personal", label: "personal")]
-        var seenLabels: Set<String> = []
-        for project in projects.prefix(5) {
-            let title = project.title ?? project.id
-            let words = title.split(separator: " ").map(String.init)
-            var label = words.first ?? title
-            if seenLabels.contains(label) {
-                // Two projects sharing the first word (two "DFM"s): extend
-                // with the next word, or number the chip when the title has
-                // only one word.
-                let extended = words.count > 1 ? words[0] + " " + words[1] : nil
-                if let extended, !seenLabels.contains(extended) {
-                    label = extended
-                } else {
-                    var n = 2
-                    while seenLabels.contains(label + "·\(n)") { n += 1 }
-                    label += "·\(n)"
-                }
-            }
-            seenLabels.insert(label)
-            // Keep the chip row compact; long names get an ellipsis.
-            refs.append(WidgetProjectRef(
-                id: project.id,
-                label: label.count > 12 ? String(label.prefix(11)) + "…" : label))
-        }
-        refs.append(WidgetProjectRef(id: Scope.allProjects.rawValue, label: "all"))
-        if let current = selectedProjectId {
-            for index in refs.indices where refs[index].id == current {
-                refs[index].isCurrent = true
-            }
-        } else {
-            refs[0].isCurrent = true
-        }
-        snapshot.projects = refs
-
-        for row in jobs {
+        for row in myRows {
             var job = WidgetJobSnapshot(
                 id: row.id,
                 title: row.title,
@@ -764,7 +675,7 @@ final class MonitorModel: ObservableObject {
                 cpuSeries: history[row.id] ?? [],
                 gpuSeries: [])
 
-            if row.id == featuredJobId {
+            if row.id == featuredId {
                 enrichFromStream(&job)
             } else if let utilization = row.utilization {
                 job.cpuPercent = row.cpuPercent

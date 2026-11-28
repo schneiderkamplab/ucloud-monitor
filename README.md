@@ -18,16 +18,16 @@ job's live endpoint; the entry's other settings are left alone), and a
 
 <img src="docs/screenshots/popover.png" width="560" alt="ucloud-monitor popover — job list and live utilization detail">
 
-The desktop widget. When the user filter is "all" it shows an overview of
-every running job across scopes; pick a user and it becomes a single job's
-deep dive with the same live charts:
+The desktop widget. Every size is a glanceable of your own jobs: the small
+widget is one job's headline numbers, the medium pairs the live plot with
+the other running jobs, the large adds the full chart and stat grid:
 
 <p>
-  <img src="docs/screenshots/widget-overview.png" width="320" alt="Large widget in overview mode">
-  <img src="docs/screenshots/widget-detail.png" width="320" alt="Large widget in featured-job detail mode">
+  <img src="docs/screenshots/widget-medium.png" width="320" alt="Medium widget — live plot and other jobs">
+  <img src="docs/screenshots/widget-large.png" width="320" alt="Large widget — full chart, stats and other jobs">
 </p>
 
-Both screenshots come straight from the real UI running with `--demo` — a
+Screenshots come straight from the real UI running with `--demo` — a
 built-in demo mode that serves a fabricated fleet of jobs, projects and
 telemetry (no network access, no real users), so the pictures show the app,
 not anyone's actual workloads.
@@ -72,15 +72,16 @@ detection works on production even though `retrieveUtilization` does not.
   all your projects fetched in parallel — combined with the user filter
   (all users / only me / pick a user, built from the owners of the fetched
   jobs) that gives "all my active jobs across projects" or everyone's.
-- **WidgetKit widget** ("UCloud jobs", small/medium/large): compact live
-  metrics for the featured job plus the other running jobs, styled after the
-  stock Notification-Centre widgets (glass, big hero number, colored-dot
-  rows, mini bar chart). Add it from Notification Center → Edit Widgets, or
-  right-click the desktop → Edit Widgets. Freshness: the app asks WidgetKit
-  to reload after every poll (≥5 s apart) and pre-schedules a minute-spaced
-  entry timeline so the countdown chips tick between reloads — but WidgetKit
-  still applies its own energy budget, so chart numbers land within seconds,
-  not instantly.
+- **WidgetKit widget** ("UCloud jobs", small/medium/large): a glanceable of
+  **your** jobs — the featured job's live chart plus the other running ones —
+  styled after the stock Notification-Centre widgets (glass, big hero number,
+  colored-dot rows, mini plot). No scope or people pickers on the widget; the
+  full overview lives in the menu-bar app. Add it from Notification Center →
+  Edit Widgets, or right-click the desktop → Edit Widgets. Freshness: the app
+  asks WidgetKit to reload after every poll (≥5 s apart) and pre-schedules a
+  minute-spaced entry timeline so the countdown chips tick between reloads —
+  but WidgetKit still applies its own energy budget, so chart numbers land
+  within seconds, not instantly.
 - UCloud links open in Chrome/Chromium when installed, leaving Safari as the
   system default.
 - **Finish notifications** (native banners when a job finishes — opt-in) and
