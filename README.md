@@ -32,7 +32,7 @@ The popover footer carries a live pill for status.cloud.sdu.dk; settings and
 the full status overview open as sheets from it:
 
 <p>
-  <img src="docs/screenshots/settings.png" width="330" alt="Settings — auto-stop rules per machine type">
+  <img src="docs/screenshots/settings.png" width="330" alt="Settings — auto-stop rules per machine type, finish notifications, refresh cadence">
   <img src="docs/screenshots/status.png" width="330" alt="Status page overview sheet">
 </p>
 

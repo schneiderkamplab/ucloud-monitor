@@ -334,8 +334,6 @@ struct PopoverView: View {
                 "status.cloud.sdu.dk — \($0.banner) (checked \(Date(timeIntervalSince1970: $0.fetchedAt), style: .relative))"
             } ?? "status.cloud.sdu.dk")
 
-            IntervalPicker(value: intervalBinding)
-
             Spacer()
 
             Button {
@@ -360,13 +358,6 @@ struct PopoverView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
-    }
-
-    private var intervalBinding: Binding<Double> {
-        Binding(
-            get: { model.pollInterval },
-            set: { model.pollInterval = $0 }
-        )
     }
 }
 
@@ -562,6 +553,33 @@ private struct SettingsSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            Divider()
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Refresh cadence")
+                    .font(.system(size: 12.5, weight: .medium))
+
+                HStack(spacing: 8) {
+                    Text("Job list refetches every")
+                        .font(.system(size: 11.5))
+                    Spacer()
+                    Picker("", selection: $model.pollInterval) {
+                        Text("3 s").tag(3.0)
+                        Text("5 s").tag(5.0)
+                        Text("15 s").tag(15.0)
+                        Text("30 s").tag(30.0)
+                        Text("1 min").tag(60.0)
+                    }
+                    .labelsHidden()
+                    .frame(width: 108)
+                }
+
+                Text("Paces only the background re-fetch of the job list (and the auto-stop check that rides along). The live charts stream over a websocket whatever this is set to, tapping a job follows it immediately, and the header ↻ always forces a fresh fetch right now. The API answers in a beat or two, so shorter settings mostly add traffic; 5 s suits an active session, 1 min is plenty for keeping an eye on long runs.")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             Text("macOS asks for notification permission the first time one of these is turned on. If banners never appear, check System Settings → Notifications → ucloud-monitor.")
                 .font(.system(size: 9.5))
                 .foregroundStyle(.secondary)
@@ -649,39 +667,6 @@ private struct UserMenu: View {
         case .onlyMe: return "Only me"
         case .user(let name): return name
         }
-    }
-}
-
-private struct IntervalPicker: View {
-    @Binding var value: Double
-
-    private static let options: [(String, Double)] = [("3s", 3), ("5s", 5), ("15s", 15), ("30s", 30)]
-
-    var body: some View {
-        HStack(spacing: 1) {
-            ForEach(Self.options, id: \.1) { label, seconds in
-                let active = abs(value - seconds) < 0.5
-                Button {
-                    value = seconds
-                } label: {
-                    Text(label)
-                        .font(.system(size: 10, weight: active ? .semibold : .regular))
-                        .foregroundStyle(active ? Color.primary : Color.primary.opacity(0.58))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 3)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(active ? Color.primary.opacity(0.16) : .clear)
-                        )
-                }
-                .buttonStyle(.borderless)
-            }
-        }
-        .padding(2)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(Color.primary.opacity(0.08))
-        )
     }
 }
 
