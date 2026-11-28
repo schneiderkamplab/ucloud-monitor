@@ -1233,10 +1233,11 @@ final class MonitorModel: ObservableObject {
         pattern: #"ssh\s+(\S+)@(\S+)(?:\s+-p\s+(\d+))?\s*$"#)
 
     /// Opens the job in VS Code over Remote-SSH — the popover's "vscode"
-    /// pill. The job's SSH endpoint isn't in ~/.ssh/config (the web UI only
-    /// hands out `ssh user@host -p port`), so a managed Host block is kept
-    /// up to date in there (alias `ucloud-<job id>`), then the `code` CLI
-    /// is launched with `ssh-remote+<alias>`. Returns nil on success,
+    /// pill. Remote-SSH needs a host alias, and the user's own `Host ucloud`
+    /// entry in ~/.ssh/config (if present, with their identity/agent
+    /// settings) is the one to use: its Port is pointed at the job's live
+    /// endpoint, or the entry is created when missing. Then the `code` CLI
+    /// opens a new window on `ssh-remote+ucloud`. Returns nil on success,
     /// otherwise a short failure reason for the pill's tooltip.
     @discardableResult
     func openJobInVSCode(_ row: JobRow) -> String? {
@@ -1258,9 +1259,8 @@ final class MonitorModel: ObservableObject {
         let port = match.range(at: 3).location != NSNotFound
             ? String(ssh[Range(match.range(at: 3), in: ssh)!])
             : nil
-        let alias = "ucloud-\(row.id)"
         do {
-            try Self.upsertSSHHost(alias: alias, user: user, host: host, port: port)
+            try Self.upsertSSHUcloud(user: user, host: host, port: port)
         } catch {
             return "Couldn't update ~/.ssh/config: \(error.localizedDescription)"
         }
@@ -1270,7 +1270,7 @@ final class MonitorModel: ObservableObject {
         do {
             let task = Process()
             task.executableURL = code
-            task.arguments = ["--remote", "ssh-remote+\(alias)"]
+            task.arguments = ["--new-window", "--remote", "ssh-remote+ucloud"]
             task.standardOutput = FileHandle.nullDevice
             task.standardError = FileHandle.nullDevice
             try task.run()
@@ -1280,11 +1280,13 @@ final class MonitorModel: ObservableObject {
         return nil
     }
 
-    /// Rewrites the ucloud-monitor-managed Host block for `alias` in
-    /// ~/.ssh/config, leaving every other byte of the file as it was. The
-    /// block is delimited by `# ucloud-monitor: begin/end <alias>` comments
-    /// so the update is idempotent and trivially removable by hand.
-    private static func upsertSSHHost(alias: String, user: String, host: String, port: String?) throws {
+    /// Points the `Host ucloud` entry of ~/.ssh/config at the job's live
+    /// endpoint: the Port line is rewritten (or inserted, or the whole entry
+    /// created when missing), and every other line — the user's IdentityFile,
+    /// ForwardAgent, whatever else lives in that entry — stays exactly as it
+    /// is. Legacy per-job blocks from the earlier scheme (`ucloud-<id>`) are
+    /// removed on the way.
+    private static func upsertSSHUcloud(user: String, host: String, port: String?) throws {
         let fm = FileManager.default
         let sshDir = fm.homeDirectoryForCurrentUser.appendingPathComponent(".ssh", isDirectory: true)
         let existed = fm.fileExists(atPath: sshDir.path)
@@ -1292,24 +1294,91 @@ final class MonitorModel: ObservableObject {
         let config = sshDir.appendingPathComponent("config")
         let oldPermissions = ((try? fm.attributesOfItem(atPath: config.path))?[.posixPermissions] as? NSNumber)?.uint32Value
 
-        let portLine = port.map { "\n    Port \($0)" } ?? ""
-        let block = """
-        # ucloud-monitor: begin \(alias)
-        Host \(alias)
-            HostName \(host)
-            User \(user)\(portLine)
-        # end ucloud-monitor: \(alias)
-        """
-        var text = (try? String(contentsOf: config, encoding: .utf8)) ?? ""
-        let begin = "# ucloud-monitor: begin \(alias)"
-        let end = "# end ucloud-monitor: \(alias)"
-        if let beginRange = text.range(of: begin), let endRange = text.range(of: end),
-           beginRange.lowerBound < endRange.lowerBound {
-            text.replaceSubrange(beginRange.lowerBound...endRange.upperBound, with: block)
-        } else {
-            if !text.isEmpty && !text.hasSuffix("\n") { text += "\n" }
-            text += (text.isEmpty ? "" : "\n") + block + "\n"
+        var lines = ((try? String(contentsOf: config, encoding: .utf8)) ?? "")
+            .components(separatedBy: "\n")
+
+        // Drop the per-job blocks the first scheme left behind.
+        var cleaned: [String] = []
+        var skippingLegacy = false
+        for line in lines {
+            if line.hasPrefix("# ucloud-monitor: begin ucloud-") { skippingLegacy = true; continue }
+            if skippingLegacy {
+                if line.hasPrefix("# end ucloud-monitor: ucloud-") { skippingLegacy = false }
+                continue
+            }
+            cleaned.append(line)
         }
+        lines = cleaned
+
+        // An entry starts at `Host <patterns…>` and runs to the next Host or
+        // Match line (HostName does not match `Host␣`).
+        func isEntryHeader(_ line: String) -> Bool {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            return trimmed.hasPrefix("Host ") || trimmed.hasPrefix("Match ")
+        }
+        var start: Int?
+        var end: Int?
+        for (index, line) in lines.enumerated() {
+            guard line.trimmingCharacters(in: .whitespaces).hasPrefix("Host ") else { continue }
+            let patterns = line.trimmingCharacters(in: .whitespaces)
+                .dropFirst("Host ".count)
+                .split(whereSeparator: { $0 == " " || $0 == "\t" })
+                .map(String.init)
+            if patterns.contains("ucloud") {
+                start = index
+                end = lines[(index + 1)...].firstIndex(where: isEntryHeader) ?? lines.count
+                break
+            }
+        }
+
+        if let start, let end {
+            // The entry exists — a surgical update inside [start, end).
+            var entry = Array(lines[start..<end])
+            if let port {
+                var rewrotePort = false
+                for index in entry.indices
+                where entry[index].trimmingCharacters(in: .whitespaces).hasPrefix("Port ") {
+                    let indent = String(entry[index].prefix(while: { $0 == " " || $0 == "\t" }))
+                    entry[index] = indent + "Port " + port
+                    rewrotePort = true
+                }
+                if !rewrotePort {
+                    // Match the entry's own indentation style.
+                    let indent = entry[0].contains("  ") ? "  " : "    "
+                    entry.insert(indent + "Port " + port, at: 1)
+                }
+            }
+            // A bare `Host ucloud` with no destination can't be connected
+            // to — fill those two in, leave everything else untouched.
+            var fill: [String] = []
+            let body = entry.dropFirst()
+            if !body.contains(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("HostName ") }) {
+                fill.append("  HostName " + host)
+            }
+            if !body.contains(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("User ") }) {
+                fill.append("  User " + user)
+            }
+            if !fill.isEmpty {
+                entry.insert(contentsOf: fill, at: 1)
+            }
+            lines.replaceSubrange(start..<end, with: entry)
+        } else {
+            var block = [
+                "# ucloud-monitor: begin ucloud",
+                "Host ucloud",
+                "  HostName " + host,
+                "  User " + user,
+            ]
+            if let port { block.append("  Port " + port) }
+            block.append("# end ucloud-monitor: ucloud")
+            if !lines.isEmpty && !(lines.last ?? "").isEmpty {
+                lines.append("")  // blank line between the user's config and ours
+            }
+            lines.append(contentsOf: block)
+        }
+
+        var text = lines.joined(separator: "\n")
+        if !text.isEmpty && !text.hasSuffix("\n") { text += "\n" }
         try text.write(to: config, atomically: true, encoding: .utf8)
         // An atomic write renames a fresh file over the old one, so the
         // permissions must be re-applied: keep the existing ones, or start
