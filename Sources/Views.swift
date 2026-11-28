@@ -93,9 +93,11 @@ struct PopoverView: View {
 
     var body: some View {
         ZStack {
-            // Translucency like SSHPortBar: no material blanket of our own —
-            // the NSPopover's system glass backdrop shows through, with only
-            // a faint cool/warm brand tint layered on top.
+            // Comfort over light windows: the NSPopover's system glass alone
+            // goes too see-through when a white document sits behind it, so
+            // a thick material carries the contrast (still softly translucent,
+            // with the brand tint layered on top).
+            Rectangle().fill(.thickMaterial)
             LinearGradient(
                 colors: [Vibe.blue.opacity(0.08), Vibe.purple.opacity(0.04), Vibe.orange.opacity(0.04)],
                 startPoint: .topTrailing, endPoint: .bottomLeading)
@@ -492,7 +494,7 @@ private struct StatusSheet: View {
         }
         .padding(22)
         .frame(width: 390)
-        .presentationBackground(.thinMaterial)
+        .presentationBackground(.thickMaterial)
     }
 
     private func eventList(_ title: String, _ events: [StatusEvent]) -> some View {
