@@ -1168,38 +1168,36 @@ final class MonitorModel: ObservableObject {
 
     private func updateMenuLabel() {
         let running = jobs.filter { $0.isRunning }
+        var label = ""
         if needsRelogin {
-            menuLabel = "⚡ off"
-            return
-        }
-        if running.isEmpty {
-            menuLabel = "⚡ 0"
-            return
-        }
-
-        // The featured job's live headline from the utilization stream.
-        if let chart = vizCharts.first(where: { $0.tab.lowercased().contains("cpu") }),
-           let value = chart.current.first ?? nil,
-           let maximum = chart.yMaximum, maximum > 0 {
-            menuLabel = "⚡ \(percentText(value / maximum * 100)) · \(running.count)"
-            return
-        }
-
-        let withUtilization = running.filter { $0.utilization != nil }
-        if !withUtilization.isEmpty {
-            let used = withUtilization.compactMap { $0.utilization?.usedCapacity?.cpu }.reduce(0, +)
-            let capacity = withUtilization.compactMap { $0.utilization?.capacity?.cpu }.reduce(0, +)
-            if capacity > 0 {
-                menuLabel = "⚡ \(percentText(used / capacity * 100)) · \(running.count)"
-                return
+            label = "⚡ off"
+        } else if running.isEmpty {
+            label = "⚡ 0"
+        } else if let chart = vizCharts.first(where: { $0.tab.lowercased().contains("cpu") }),
+                  let value = chart.current.first ?? nil,
+                  let maximum = chart.yMaximum, maximum > 0 {
+            label = "⚡ \(percentText(value / maximum * 100)) · \(running.count)"
+        } else {
+            let withUtilization = running.filter { $0.utilization != nil }
+            var labeled = false
+            if !withUtilization.isEmpty {
+                let used = withUtilization.compactMap { $0.utilization?.usedCapacity?.cpu }.reduce(0, +)
+                let capacity = withUtilization.compactMap { $0.utilization?.capacity?.cpu }.reduce(0, +)
+                if capacity > 0 {
+                    label = "⚡ \(percentText(used / capacity * 100)) · \(running.count)"
+                    labeled = true
+                }
+            }
+            if !labeled {
+                label = "⚡ \(running.count)"
             }
         }
-        menuLabel = "⚡ \(running.count)"
         // A live incident or a degraded service on the status page — an
         // upcoming maintenance window alone does not alarm the menu bar.
         if let status = statusPage, status.needsAttention {
-            menuLabel += " ⚠"
+            label += " ⚠"
         }
+        menuLabel = label
     }
 
     func refreshNow() {
