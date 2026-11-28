@@ -1353,6 +1353,12 @@ extension MonitorModel {
         lastUpdated = Date()
         updateMenuLabel()
         syncVizStream()
+        // `--demo-tab=<name>`: preset the detail pane's chart tab (prefix
+        // match, so `--demo-tab=gpu` hits "GPU utilization").
+        if let forced = DemoData.forcedTab,
+           let match = vizCharts.first(where: { $0.tab.lowercased().contains(forced.lowercased()) }) {
+            vizSelectedTab = match.tab
+        }
         publishWidgetSnapshot()
     }
 

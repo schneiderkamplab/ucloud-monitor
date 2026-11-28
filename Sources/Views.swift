@@ -1100,7 +1100,17 @@ struct JobDetailView: View {
 struct StocksChartView: View {
     let chart: VizChart
 
-    private let palette: [Color] = [Vibe.blue, Vibe.pink, Vibe.purple, Vibe.green, Vibe.orange]
+    /// Series colors follow the active tab's pill accent, so the graph reads
+    /// as the same color as the tab it belongs to. Secondary series (network
+    /// in/out, multi-GPU devices) rotate through the remaining accents so
+    /// every line stays distinct — network is green with a blue partner.
+    private func seriesColor(_ index: Int) -> Color {
+        if index == 0 { return Vibe.accent(forTab: chart.tab) }
+        let primary = Vibe.accent(forTab: chart.tab)
+        let rest = [Vibe.blue, Vibe.pink, Vibe.purple, Vibe.green, Vibe.orange]
+            .filter { $0 != primary }
+        return rest[(index - 1) % rest.count]
+    }
 
     /// Stocks autoscales the y-range to the visible data instead of pinning
     /// the axis at the hardware maximum (a job idling at 109% of 2400% would
@@ -1130,11 +1140,11 @@ struct StocksChartView: View {
             ForEach(Array(chart.series.enumerated()), id: \.offset) { index, series in
                 HStack(spacing: 4) {
                     Circle()
-                        .fill(palette[index % palette.count])
+                        .fill(seriesColor(index))
                         .frame(width: 5, height: 5)
                     Text(currentValue(index))
                         .font(.system(size: 16, weight: .bold, design: .rounded))
-                        .foregroundStyle(palette[index % palette.count])
+                        .foregroundStyle(seriesColor(index))
                         .lineLimit(1)
                         .minimumScaleFactor(0.6)
                     Text(verbatim: shortSeriesLabel(series.name))
@@ -1207,7 +1217,7 @@ struct StocksChartView: View {
     private func seriesPaths(index: Int, size: CGSize, effMax: Double, effMin: Double) -> some View {
         let points = normalizedPoints(index: index, size: size, effMax: effMax, effMin: effMin)
         if points.count > 1 {
-            let color = palette[index % palette.count]
+            let color = seriesColor(index)
             Path { path in
                 path.move(to: CGPoint(x: points[0].x, y: size.height))
                 for point in points { path.addLine(to: point) }

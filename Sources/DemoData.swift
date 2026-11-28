@@ -13,6 +13,7 @@ import Foundation
 // Extra knobs (demo mode only):
 //   --demo-filter=me|all|<name>   user filter after the first poll
 //   --demo-select=<job id>        featured job after the first poll
+//   --demo-tab=<name>             chart tab shown in the detail pane
 //
 // Nothing here writes to UserDefaults or disk, so the user's real scope,
 // filter and settings are untouched.
@@ -25,6 +26,7 @@ enum DemoData {
 
     static let forcedFilter: String? = DemoData.value(of: "--demo-filter")
     static let forcedSelection: String? = DemoData.value(of: "--demo-select")
+    static let forcedTab: String? = DemoData.value(of: "--demo-tab")
 
     private static func value(of flag: String) -> String? {
         for argument in ProcessInfo.processInfo.arguments where argument.hasPrefix(flag + "=") {

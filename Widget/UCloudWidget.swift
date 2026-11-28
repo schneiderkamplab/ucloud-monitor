@@ -253,11 +253,11 @@ struct WidgetChartBlock: View {
                 if let value = value {
                     HStack(spacing: 3.5) {
                         Circle()
-                            .fill(palette[index % palette.count])
+                            .fill(seriesColor(chart.tab, index))
                             .frame(width: 4.5, height: 4.5)
                         Text(verbatim: formatVizValue(value, unit: chart.yUnit))
                             .font(.system(size: 15, weight: .bold, design: .rounded))
-                            .foregroundStyle(palette[index % palette.count])
+                            .foregroundStyle(seriesColor(chart.tab, index))
                             .lineLimit(1)
                             .minimumScaleFactor(0.6)
                         if index < chart.names.count {
@@ -291,7 +291,7 @@ struct WidgetChartBlock: View {
                         Rectangle().fill(Color.primary.opacity(0.18)).frame(height: 1)
                     }
                     ForEach(Array(chart.series.enumerated()), id: \.offset) { index, window in
-                        seriesPaths(values: window, index: index, size: size, effMax: effMax, effMin: effMin)
+                        seriesPaths(values: window, tab: chart.tab, index: index, size: size, effMax: effMax, effMin: effMin)
                     }
                 }
             }
@@ -327,7 +327,7 @@ struct WidgetChartBlock: View {
     }
 
     @ViewBuilder
-    private func seriesPaths(values: [Double], index: Int, size: CGSize, effMax: Double, effMin: Double) -> some View {
+    private func seriesPaths(values: [Double], tab: String, index: Int, size: CGSize, effMax: Double, effMin: Double) -> some View {
         let span = max(effMax - effMin, 0.000001)
         let points = values.enumerated().map { position, value -> CGPoint in
             let x = size.width * CGFloat(position) / CGFloat(max(1, values.count - 1))
@@ -336,7 +336,7 @@ struct WidgetChartBlock: View {
             return CGPoint(x: x, y: y)
         }
         if points.count > 1 {
-            let color = palette[index % palette.count]
+            let color = seriesColor(tab, index)
             ZStack {
                 Path { path in
                     path.move(to: CGPoint(x: points[0].x, y: size.height))
@@ -383,6 +383,16 @@ struct WidgetChartBlock: View {
 // MARK: - Chart-block helpers (widget-target copies of the popover's formatting)
 
 private let palette: [Color] = [.blue, .pink, .purple, .green, .orange]
+
+/// Series colors follow the active tab's pill accent, like the popover:
+/// series 0 wears the tab's color, secondary series (network in/out,
+/// multi-GPU devices) rotate through the remaining accents.
+private func seriesColor(_ tab: String, _ index: Int) -> Color {
+    if index == 0 { return accent(tab) }
+    let primary = accent(tab)
+    let rest = palette.filter { $0 != primary }
+    return rest[(index - 1) % rest.count]
+}
 
 private func tabURL(_ tab: String) -> URL {
     let encoded = tab.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? tab
