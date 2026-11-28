@@ -167,6 +167,25 @@ final class MonitorModel: ObservableObject {
     private var demoScopeApplied = false
     private var vizStream: VizStream?
 
+    // MARK: Widget feed
+    //
+    // The widgets are configured per instance (Edit Widget → project/job),
+    // so they need data that is independent of the app's popover scope: a
+    // pin on a job in another project must still show that job. `widgetRows`
+    // carries the user's jobs across ALL projects (swept at a slower
+    // cadence; reused from the poll when the app is already in
+    // "Everything" scope), and a second follow stream serves the pinned
+    // job's live telemetry so its charts are really its own.
+
+    /// The user's jobs across every project — the widget's data set.
+    private var widgetRows: [JobRow] = []
+    private var lastWidgetSweep = Date.distantPast
+    /// What the widget instances asked to feature (via the loopback server).
+    private var widgetPinnedJobId: String?
+    private var widgetPinnedProjectId: String?
+    private var widgetVizStream: VizStream?
+    private var widgetStreamCharts: [VizChart] = []
+
     // MARK: Job guard (auto-stop idle jobs + finish notifications)
 
     /// CPU use below this fraction of the allocated cores counts as idle.
@@ -631,33 +650,174 @@ final class MonitorModel: ObservableObject {
     /// Compact chart payloads for the widget's Stocks-style plot — the
     /// featured job's live stream, trimmed to the most recent samples.
     private var widgetCharts: [WidgetChartSnapshot] {
-        vizCharts.prefix(6).map { chart in
-            WidgetChartSnapshot(
-                tab: chart.tab,
-                names: chart.series.map { $0.name },
-                series: chart.data.map { $0.suffix(90).map(\.v) },
-                current: chart.current,
-                yUnit: chart.yUnit,
-                yMaximum: chart.yMaximum,
-                yMinimum: chart.yMinimum)
+        vizCharts.prefix(6).map { widgetChart($0) }
+    }
+
+    private func widgetChart(_ chart: VizChart) -> WidgetChartSnapshot {
+        WidgetChartSnapshot(
+            tab: chart.tab,
+            names: chart.series.map { $0.name },
+            series: chart.data.map { $0.suffix(90).map(\.v) },
+            current: chart.current,
+            yUnit: chart.yUnit,
+            yMaximum: chart.yMaximum,
+            yMinimum: chart.yMinimum)
+    }
+
+    // MARK: Widget pin (Edit Widget → project/job)
+    //
+    // The extension reports its configuration over the loopback server; the
+    // app then streams the pinned job's telemetry in a second jobs.follow
+    // stream so the pinned widget shows THAT job's charts, not whatever the
+    // popover is looking at. Repeated reports with the same values are cheap.
+
+    func handleWidgetPin(projectId: String?, jobId: String?) {
+        guard widgetPinnedProjectId != projectId || widgetPinnedJobId != jobId else { return }
+        mlog("widget pin: job=\(jobId ?? "none") project=\(projectId ?? "any")")
+        widgetPinnedProjectId = projectId
+        widgetPinnedJobId = jobId
+        lastWidgetReload = .distantPast
+        syncWidgetStream()
+        publishWidgetSnapshot()
+    }
+
+    /// Starts/stops the widget's own follow stream so it serves exactly the
+    /// pinned job (nothing to stream when nothing is pinned or the pin is
+    /// not a running job — the widget then shows the row without charts).
+    private func syncWidgetStream() {
+        if DemoData.isActive { return }
+        guard let jobId = widgetPinnedJobId,
+              let row = widgetRows.first(where: { $0.id == jobId }),
+              row.isRunning else {
+            widgetVizStream?.stop()
+            widgetVizStream = nil
+            widgetStreamCharts = []
+            return
         }
+
+        if let stream = widgetVizStream, stream.jobId == jobId { return }
+        widgetVizStream?.stop()
+
+        let client = client
+        let stream = VizStream(jobId: jobId, projectId: row.projectId) {
+            guard let config = ConfigStore.load(),
+                  let base = config.baseURL,
+                  let refresh = config.refreshToken else { return nil }
+            guard let token = try? await client.currentToken(base: base, refreshToken: refresh) else { return nil }
+            return (base, token, row.projectId)
+        }
+        stream.onUpdate = { [weak self] in self?.widgetVizDidUpdate() }
+        widgetVizStream = stream
+        widgetStreamCharts = []
+        stream.start()
+    }
+
+    private func widgetVizDidUpdate() {
+        guard let stream = widgetVizStream else { return }
+        widgetStreamCharts = stream.charts
+        publishWidgetSnapshot()
+    }
+
+    /// The widget's data set: the user's jobs across every project. In
+    /// "Everything" scope the poll already fetched exactly that; otherwise
+    /// the sweep runs at most once a minute on top of the scope's own fetch.
+    private func refreshWidgetRows(base: String, token: String) async {
+        if DemoData.isActive { return }
+        if selectedProjectId == Scope.allProjects.rawValue {
+            widgetRows = jobs
+            syncWidgetStream()
+            return
+        }
+        guard Date().timeIntervalSince(lastWidgetSweep) >= 60 else { return }
+        lastWidgetSweep = Date()
+
+        let client = self.client
+        let username = self.username
+        var pairs: [(job: Job, projectTitle: String?)] = []
+        do {
+            try await withThrowingTaskGroup(of: [(job: Job, projectTitle: String?)].self) { group in
+                for project in projects {
+                    let projectId = project.id
+                    let projectTitle = project.title
+                    group.addTask {
+                        do {
+                            var pairs: [(job: Job, projectTitle: String?)] = []
+                            for state in ["RUNNING", "IN_QUEUE"] {
+                                let jobs = try await client.browseJobs(
+                                    base: base, token: token, state: state, project: projectId)
+                                pairs += jobs.map { (job: $0, projectTitle: projectTitle) }
+                            }
+                            return pairs
+                        } catch {
+                            return []
+                        }
+                    }
+                }
+                // The personal workspace is not a project — sweep it too.
+                group.addTask {
+                    do {
+                        var pairs: [(job: Job, projectTitle: String?)] = []
+                        for state in ["RUNNING", "IN_QUEUE"] {
+                            let jobs = try await client.browseJobs(
+                                base: base, token: token, state: state, project: nil)
+                            pairs += jobs.map { (job: $0, projectTitle: "Personal") }
+                        }
+                        return pairs
+                    } catch {
+                        return []
+                    }
+                }
+                for try await part in group {
+                    pairs += part
+                }
+            }
+        } catch {
+            return // keep the last good widget rows
+        }
+        widgetRows = pairs.map { entry in
+            JobRow(
+                job: entry.job, utilization: nil, utilizationUnsupported: false,
+                projectTitle: entry.projectTitle,
+                isMine: (entry.job.owner?.createdBy ?? "") == username && username != nil)
+        }
+        mlog("widget sweep: \(widgetRows.count) jobs, mine=\(widgetRows.filter { $0.isMine }.count)")
+        // A pinned job may have just appeared (started since the last sweep).
+        syncWidgetStream()
     }
 
     private func publishWidgetSnapshot() {
-        // The widgets are glanceables for MY jobs — no scope or people
-        // selectors, the full overview lives in the popover. They follow the
-        // app's workspace scope (that's the data set fetched), but never its
-        // people filter, and a job someone else selected never becomes the
-        // featured one here.
-        let myRows = jobs.filter { $0.isMine }
-        let featuredId = myRows.contains { $0.id == featuredJobId } ? featuredJobId : nil
+        // The widgets are glanceables for MY jobs, configured per instance —
+        // their data set is the user's jobs across ALL projects (never the
+        // popover's project scope or people filter). A widget that pinned a
+        // job features that job (with its own telemetry stream); the rest
+        // follow the app's selection.
+        let myRows = (DemoData.isActive || widgetRows.isEmpty ? jobs : widgetRows).filter { $0.isMine }
+        var featuredId: String?
+        if let pin = widgetPinnedJobId, myRows.contains(where: { $0.id == pin }) {
+            featuredId = pin
+        } else if myRows.contains(where: { $0.id == featuredJobId }) {
+            featuredId = featuredJobId
+        }
+
+        // The charts always belong to the featured job: a pinned job has its
+        // own stream, an unpinned one the app's selection (which is what the
+        // app's stream follows).
+        let charts: [WidgetChartSnapshot]
+        if let id = featuredId, id == widgetVizStream?.jobId {
+            charts = widgetStreamCharts.prefix(6).map { widgetChart($0) }
+        } else if featuredId == vizStream?.jobId {
+            charts = widgetCharts
+        } else {
+            charts = []
+        }
+
         var snapshot = WidgetSnapshot(
             updatedAt: Date().timeIntervalSince1970,
             environment: environmentURL,
             username: username,
             featuredId: featuredId,
             jobs: [],
-            charts: widgetCharts,
+            charts: charts,
             selectedTab: vizSelectedTab)
 
         for row in myRows {
@@ -677,7 +837,9 @@ final class MonitorModel: ObservableObject {
                 projectId: row.projectId)
 
             if row.id == featuredId {
-                enrichFromStream(&job)
+                enrichFromStream(
+                    &job,
+                    charts: row.id == widgetVizStream?.jobId ? widgetStreamCharts : vizCharts)
             } else if let utilization = row.utilization {
                 job.cpuPercent = row.cpuPercent
                 job.memUsed = utilization.usedCapacity?.memory
@@ -711,8 +873,8 @@ final class MonitorModel: ObservableObject {
         nudgeWidgetKit()
     }
 
-    private func enrichFromStream(_ job: inout WidgetJobSnapshot) {
-        for chart in vizCharts {
+    private func enrichFromStream(_ job: inout WidgetJobSnapshot, charts: [VizChart]) {
+        for chart in charts {
             let lower = chart.tab.lowercased()
             let current = chart.current.first ?? nil
 
@@ -803,6 +965,13 @@ final class MonitorModel: ObservableObject {
                 // pick it up at once instead of waiting for the next poll.
                 self.connectPhase = .idle
                 self.refreshNow()
+            }
+        }
+        // The extension also REPORTS its Edit-Widget choice over the loopback
+        // channel, so the app can stream the pinned job's telemetry.
+        WidgetSnapshotServer.configHandler = { [weak self] project, job in
+            DispatchQueue.main.async {
+                self?.handleWidgetPin(projectId: project, jobId: job)
             }
         }
     }
@@ -1066,6 +1235,7 @@ final class MonitorModel: ObservableObject {
         lastError = nil
         lastUpdated = Date()
         updateMenuLabel()
+        await refreshWidgetRows(base: base, token: token)
         syncVizStream()
         publishWidgetSnapshot()
     }

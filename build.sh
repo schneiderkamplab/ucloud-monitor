@@ -128,6 +128,10 @@ else
 fi
 
 cp "$ROOT_DIR/Widget/Info.plist" "$APPEX/Contents/Info.plist"
+# Every build gets a unique CFBundleVersion: pluginkit and the App Intents
+# metadata importer dedupe on it, so a reused number means the system keeps
+# serving the PREVIOUS extension (stale timeline code, no Edit Widget).
+plutil -replace CFBundleVersion -string "$(date +%s)" "$APPEX/Contents/Info.plist"
 
 # --- bundled UCloud CLI (onboarding: `ucloud connect --web`) -----------------
 # A universal (arm64 + x86_64) build of the CLI's cli-web-login branch — the

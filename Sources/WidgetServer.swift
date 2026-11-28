@@ -23,6 +23,10 @@ enum WidgetSnapshotServer {
     private static let queue = DispatchQueue(label: "dk.ucloud.monitor.widget-server", qos: .utility)
     private static var started = false
 
+    /// Called with (projectId, jobId) when a widget reports its Edit-Widget
+    /// choice (nil/nil = follow the app's selection). Set by MonitorModel.
+    static var configHandler: ((String?, String?) -> Void)?
+
     static func start(enabled: Bool) {
         guard enabled, !started else { return }
         started = true
@@ -91,9 +95,19 @@ enum WidgetSnapshotServer {
             if hasHeaderTerminator(buffer, upTo: received) { break }
         }
         let head = String(decoding: buffer[..<received], as: UTF8.self)
-        let path = head.split(separator: "\r\n").first.map { line in
-            line.split(separator: " ").dropFirst().first.map(String.init) ?? ""
-        } ?? ""
+        let requestLine = head.split(separator: "\r\n").first ?? ""
+        let requestTarget = requestLine.split(separator: " ").dropFirst().first.map(String.init) ?? ""
+        // Split "/path?query" — job/project ids are UUIDs and numerals, so
+        // no percent-decoding beyond the standard helper is needed.
+        let path = String(requestTarget.split(separator: "?", maxSplits: 1).first ?? "")
+        var query: [String: String] = [:]
+        if let question = requestTarget.firstIndex(of: "?") {
+            for pair in requestTarget[requestTarget.index(after: question)...].split(separator: "&") {
+                let key = pair.split(separator: "=", maxSplits: 1).first.map(String.init) ?? ""
+                let value = pair.split(separator: "=", maxSplits: 1).dropFirst().first.map(String.init) ?? ""
+                query[key.removingPercentEncoding ?? key] = value.removingPercentEncoding ?? value
+            }
+        }
 
         switch path {
         case "/ucloud-widget/snapshot":
@@ -110,6 +124,18 @@ enum WidgetSnapshotServer {
             }
             logger.info("served options (\(data.count) B) on port \(port)")
             respond(connection: connection, status: "200 OK", type: "application/json", body: data)
+        case "/ucloud-widget/config":
+            // The extension reports what its Edit Widget chose; empty values
+            // mean the widget went back to following the app's selection.
+            // NOTE: not queue.async — the accept loop runs on that queue and
+            // never yields, anything enqueued there would starve forever.
+            let handler = configHandler
+            let project = query["project"]
+            let job = query["job"]
+            DispatchQueue.global(qos: .utility).async {
+                handler?(project?.isEmpty == true ? nil : project, job?.isEmpty == true ? nil : job)
+            }
+            respond(connection: connection, status: "204 No Content", type: "text/plain", body: Data())
         case "/ucloud-widget/ping":
             respond(connection: connection, status: "200 OK", type: "text/plain", body: Data("ucloud-monitor".utf8))
         default:

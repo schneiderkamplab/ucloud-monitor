@@ -15,7 +15,8 @@ struct SnapshotProvider: AppIntentTimelineProvider {
     }
 
     func snapshot(for configuration: WidgetContentIntent, in context: Context) async -> SnapshotEntry {
-        SnapshotEntry(date: Date(), snapshot: Self.applying(configuration, to: SnapshotStore.load()) ?? sample)
+        await SnapshotStore.reportConfig(projectId: configuration.project?.id, jobId: configuration.job?.id)
+        return SnapshotEntry(date: Date(), snapshot: Self.applying(configuration, to: SnapshotStore.load()) ?? sample)
     }
 
     func timeline(for configuration: WidgetContentIntent, in context: Context) async -> Timeline<SnapshotEntry> {
@@ -24,6 +25,9 @@ struct SnapshotProvider: AppIntentTimelineProvider {
         // entries ride on top for free: WidgetKit swaps timeline entries
         // locally without spending budget, which keeps the countdown chips
         // ("2h 14m left") and the expired flag ticking between reloads.
+        // The config report first: the app streams the pinned job's own
+        // telemetry, and the next reload carries its charts.
+        await SnapshotStore.reportConfig(projectId: configuration.project?.id, jobId: configuration.job?.id)
         let snapshot = Self.applying(configuration, to: SnapshotStore.load())
         let start = Date()
         let span = 40

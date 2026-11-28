@@ -255,6 +255,29 @@ enum SnapshotStore {
         url.deletingLastPathComponent().appendingPathComponent("widget-options.json")
     }
 
+    /// Tells the host what this widget instance is configured to show, so
+    /// the app can stream the pinned job's telemetry (empty values = the
+    /// widget follows the app's selection). Fire-and-forget: WidgetKit calls
+    /// the provider again on the next reload, which picks the charts up.
+    static func reportConfig(projectId: String?, jobId: String?) async {
+        var query = ""
+        if let projectId, !projectId.isEmpty { query += "project=\(projectId)" }
+        if let jobId, !jobId.isEmpty { query += (query.isEmpty ? "" : "&") + "job=\(jobId)" }
+        for port in serverPorts {
+            guard let url = URL(string: "http://127.0.0.1:\(port)/ucloud-widget/config\(query.isEmpty ? "" : "?" + query)") else { continue }
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 1.0
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            do {
+                let (_, response) = try await URLSession.shared.data(for: request)
+                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { continue }
+                return
+            } catch {
+                continue
+            }
+        }
+    }
+
     /// The Edit-Widget pickers run inside the extension; they read the
     /// options over the same loopback channel as the snapshot.
     static func fetchOptions() async -> WidgetOptions? {
