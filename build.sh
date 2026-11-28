@@ -132,14 +132,21 @@ else
 fi
 
 # --- entitlements -----------------------------------------------------------
-# The appex is sandboxed (mandatory) and nothing else — every additional
-# entitlement is ignored or rejected without a provisioning profile.
+# The appex MUST be sandboxed (WidgetKit refuses to register an unsandboxed
+# one) and, without a provisioning profile, that sandbox shares nothing with
+# the host by file: app-group / temporary-exception entitlements are stripped
+# profile-less, other apps' containers reject even reads, and preferences are
+# locked down. What works is outbound HTTP — network.client is an
+# UNRESTRICTED entitlement — so the extension fetches the snapshot from the
+# host's loopback server (WidgetSnapshotServer / SnapshotStore.loadFromApp).
 cat > "$BUILD_DIR/widget.entitlements" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
 	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<key>com.apple.security.network.client</key>
 	<true/>
 </dict>
 </plist>

@@ -81,7 +81,12 @@ detection works on production even though `retrieveUtilization` does not.
   asks WidgetKit to reload after every poll (≥5 s apart) and pre-schedules a
   minute-spaced entry timeline so the countdown chips tick between reloads —
   but WidgetKit still applies its own energy budget, so chart numbers land
-  within seconds, not instantly.
+  within seconds, not instantly. Transport: the app serves the snapshot over
+  a tiny loopback HTTP server (`127.0.0.1:47801`) — a sandboxed widget
+  extension can share no file with its host on current macOS (app-group and
+  temporary-exception entitlements need a provisioning profile), but outbound
+  loopback HTTP is allowed. When the app is quit, the widget keeps showing
+  the last snapshot it fetched.
 - UCloud links open in Chrome/Chromium when installed, leaving Safari as the
   system default.
 - **Finish notifications** (native banners when a job finishes — opt-in) and

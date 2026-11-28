@@ -3,9 +3,12 @@ import SwiftUI
 
 // MARK: - Compact snapshot shared between the host app and the widget extension
 //
-// The host app polls + streams and writes this file; the WidgetKit extension
-// only reads it inside its timeline provider. The snapshot crosses the
-// sandbox via the extension's own container (see SnapshotStore).
+// The host app polls + streams and publishes this snapshot; the WidgetKit
+// extension only reads it inside its timeline provider. The snapshot crosses
+// the sandbox over the host's loopback HTTP server (WidgetSnapshotServer):
+// a profile-less, sandboxed appex can share no file with the host on current
+// macOS, but outbound loopback HTTP is allowed via network.client. The
+// extension caches the last good copy in its own container for app-quit.
 
 struct WidgetSnapshot: Codable {
     var updatedAt: Double
@@ -142,20 +145,34 @@ enum SnapshotStore {
 
     static var url: URL { candidateURLs[0] }
 
+    /// True when this process is the widget extension itself (sandboxed).
+    static let isWidgetExtension = Bundle.main.bundleIdentifier == widgetBundleId
+
     static func write(_ snapshot: WidgetSnapshot) {
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
         for url in candidateURLs {
             let directory = url.deletingLastPathComponent()
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             // Atomic replace so the widget extension never reads a torn file.
-            let temp = directory.appendingPathComponent("widget-snapshot.tmp")
-            if (try? data.write(to: temp, options: .atomic)) != nil {
-                _ = try? FileManager.default.replaceItemAt(url, withItemAt: temp)
-            }
+            try? data.write(to: url, options: .atomic)
         }
     }
 
+    /// Loopback ports the host may serve the snapshot on — mirror of
+    /// WidgetSnapshotServer.ports (that file is host-only, not compiled into
+    /// this extension). Order matters: the appex probes them in sequence.
+    private static let serverPorts = [47801, 47802, 47803, 47804, 47805]
+
     static func load() -> WidgetSnapshot? {
+        if isWidgetExtension {
+            // Live first (the app is the single data source), then the last
+            // good copy for when the app is quit or mid-restart.
+            if let snapshot = loadFromApp() {
+                cache(snapshot)
+                return snapshot
+            }
+            return loadCached()
+        }
         for url in candidateURLs {
             if let data = try? Data(contentsOf: url),
                let snapshot = try? JSONDecoder().decode(WidgetSnapshot.self, from: data) {
@@ -163,6 +180,56 @@ enum SnapshotStore {
             }
         }
         return nil
+    }
+
+    /// Fetch the snapshot from the host app's loopback server. Connection
+    /// refusal (app not running) fails instantly; the per-port timeout only
+    /// bites when something answers slowly, and the deadline caps the whole
+    /// probe so timeline generation stays well inside WidgetKit's budget.
+    private static func loadFromApp() -> WidgetSnapshot? {
+        let deadline = Date().addingTimeInterval(3)
+        for port in serverPorts {
+            guard Date() < deadline else { break }
+            guard let url = URL(string: "http://127.0.0.1:\(port)/ucloud-widget/snapshot") else { continue }
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 1.5
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            let semaphore = DispatchSemaphore(value: 0)
+            var payload: Data?
+            let task = URLSession.shared.dataTask(with: request) { data, response, _ in
+                if let http = response as? HTTPURLResponse, http.statusCode == 200 {
+                    payload = data
+                }
+                semaphore.signal()
+            }
+            task.resume()
+            _ = semaphore.wait(timeout: .now() + 2)
+            if let payload, let snapshot = try? JSONDecoder().decode(WidgetSnapshot.self, from: payload) {
+                return snapshot
+            }
+        }
+        return nil
+    }
+
+    /// The extension's own container is the one place it can persist; keep
+    /// the last successful fetch there so a quit app still leaves the widget
+    /// showing stale-but-labelled data instead of an empty state.
+    private static var cacheURL: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("ucloud-monitor/last-good-snapshot.json")
+    }
+
+    private static func cache(_ snapshot: WidgetSnapshot) {
+        guard let url = cacheURL, let data = try? JSONEncoder().encode(snapshot) else { return }
+        try? FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: url, options: .atomic)
+    }
+
+    private static func loadCached() -> WidgetSnapshot? {
+        guard let url = cacheURL, let data = try? Data(contentsOf: url),
+              let snapshot = try? JSONDecoder().decode(WidgetSnapshot.self, from: data) else { return nil }
+        return snapshot
     }
 }
 

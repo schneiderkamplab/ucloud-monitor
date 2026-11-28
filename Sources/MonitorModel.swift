@@ -759,6 +759,10 @@ final class MonitorModel: ObservableObject {
     }
 
     init() {
+        // Serves the widget snapshot to the (sandboxed) widget extension
+        // over 127.0.0.1 — the only channel it can read on current macOS.
+        // Demo instances stay out of the way of the real widgets.
+        WidgetSnapshotServer.start(enabled: !DemoData.isActive)
         selectedProjectId = UserDefaults.standard.string(forKey: "selectedProjectId")
         // The last status-page reading seeds the popover strip before the
         // first fetch, and doubles as the change-detection baseline, so a
