@@ -749,6 +749,7 @@ struct ListRowView: View {
 struct JobDetailView: View {
     @ObservedObject var model: MonitorModel
     @State private var copiedDetailSsh = false
+    @State private var vscodeFeedback: (label: String, ok: Bool)?
 
     private var row: JobRow? {
         if let id = model.featuredJobId, let row = model.jobs.first(where: { $0.id == id }) {
@@ -887,33 +888,91 @@ struct JobDetailView: View {
                     .truncationMode(.middle)
             }
             if let ssh = row.sshCommand {
-                // The whole command, visible and click-to-copy.
-                Button {
-                    copyToClipboard(ssh)
-                    copiedDetailSsh = true
-                    Task {
-                        try? await Task.sleep(nanoseconds: 1_200_000_000)
-                        copiedDetailSsh = false
+                // The whole command, visible and click-to-copy, plus a
+                // "vscode" pill that opens the job over Remote-SSH.
+                HStack(spacing: 5) {
+                    Button {
+                        copyToClipboard(ssh)
+                        copiedDetailSsh = true
+                        Task {
+                            try? await Task.sleep(nanoseconds: 1_200_000_000)
+                            copiedDetailSsh = false
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: copiedDetailSsh ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 9, weight: .medium))
+                            Text(ssh)
+                                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        .foregroundStyle(copiedDetailSsh ? Vibe.green : Color.primary.opacity(0.72))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(copiedDetailSsh ? Vibe.green.opacity(0.12) : Color.primary.opacity(0.07))
+                        )
                     }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: copiedDetailSsh ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 9, weight: .medium))
-                        Text(ssh)
-                            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                    .buttonStyle(.borderless)
+                    .help("Copy: \(ssh)")
+
+                    Button {
+                        if let failure = model.openJobInVSCode(row) {
+                            vscodeFeedback = (failure, false)
+                            Task {
+                                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                                vscodeFeedback = nil
+                            }
+                        } else {
+                            vscodeFeedback = ("opening in VS Code", true)
+                            Task {
+                                try? await Task.sleep(nanoseconds: 1_600_000_000)
+                                vscodeFeedback = nil
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: {
+                                switch vscodeFeedback {
+                                case .some(let feedback): return feedback.ok ? "checkmark" : "exclamationmark.triangle"
+                                case .none: return "chevron.left.forwardslash.chevron.right"
+                                }
+                            }())
+                                .font(.system(size: 9, weight: .medium))
+                            Text(verbatim: {
+                                switch vscodeFeedback {
+                                case .some(let feedback): return feedback.label
+                                case .none: return "vscode"
+                                }
+                            }())
+                                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle({
+                            switch vscodeFeedback {
+                            case .some(let feedback) where feedback.ok: return Vibe.green
+                            case .some: return Vibe.red
+                            case .none: return Color.primary.opacity(0.72)
+                            }
+                        }())
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill({
+                                    switch vscodeFeedback {
+                                    case .some(let feedback) where feedback.ok: return Vibe.green.opacity(0.12)
+                                    case .some: return Vibe.red.opacity(0.12)
+                                    case .none: return Color.primary.opacity(0.07)
+                                    }
+                                }())
+                        )
                     }
-                    .foregroundStyle(copiedDetailSsh ? Vibe.green : Color.primary.opacity(0.72))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3.5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(copiedDetailSsh ? Vibe.green.opacity(0.12) : Color.primary.opacity(0.07))
-                    )
+                    .buttonStyle(.borderless)
+                    .help("Open this job in VS Code over Remote-SSH (keeps a ucloud-<id> host entry in ~/.ssh/config)")
                 }
-                .buttonStyle(.borderless)
-                .help("Copy: \(ssh)")
             }
         }
     }

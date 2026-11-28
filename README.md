@@ -10,7 +10,9 @@ Stocks-style dashboard, liquid-glass surfaces.
 
 The menu-bar popover: live job list on the left (own runs on top), the
 featured job's telemetry on the right — tabbed Stocks-style chart, live
-stat grid, one-click SSH copy, and a "+ time" allocation extender:
+stat grid, one-click SSH copy, a "vscode" button that opens the job over
+Remote-SSH (a `ucloud-<job id>` Host entry is kept up to date in
+`~/.ssh/config`), and a "+ time" allocation extender:
 
 <img src="docs/screenshots/popover.png" width="560" alt="ucloud-monitor popover — job list and live utilization detail">
 

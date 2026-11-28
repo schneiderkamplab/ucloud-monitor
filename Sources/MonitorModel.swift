@@ -601,6 +601,11 @@ final class MonitorModel: ObservableObject {
             selectProject(id: argument == "personal" ? nil : argument)
         case "tab" where !argument.isEmpty:
             selectVizTab(argument)
+        case "vscode" where !argument.isEmpty:
+            // Same path the popover's "vscode" pill takes.
+            if let row = jobs.first(where: { $0.id == argument }) {
+                openJobInVSCode(row)
+            }
         case "connect" where argument == "start":
             startConnect()
         case "connect" where argument == "cancel":
@@ -1220,6 +1225,117 @@ final class MonitorModel: ObservableObject {
         if let base = environmentURL, let url = URL(string: base + "/app/jobs") {
             WebOpener.open(url)
         }
+    }
+
+    // MARK: Open in VS Code (Remote-SSH)
+
+    private static let sshCommandRegex = try! NSRegularExpression(
+        pattern: #"ssh\s+(\S+)@(\S+)(?:\s+-p\s+(\d+))?\s*$"#)
+
+    /// Opens the job in VS Code over Remote-SSH — the popover's "vscode"
+    /// pill. The job's SSH endpoint isn't in ~/.ssh/config (the web UI only
+    /// hands out `ssh user@host -p port`), so a managed Host block is kept
+    /// up to date in there (alias `ucloud-<job id>`), then the `code` CLI
+    /// is launched with `ssh-remote+<alias>`. Returns nil on success,
+    /// otherwise a short failure reason for the pill's tooltip.
+    @discardableResult
+    func openJobInVSCode(_ row: JobRow) -> String? {
+        // Demo mode: flash the pill, touch nothing (persistence guards are
+        // the DemoData rule — ssh config and VS Code are real-world state).
+        guard !DemoData.isActive else { return nil }
+        guard let ssh = row.sshCommand else {
+            return "This job has no SSH endpoint yet"
+        }
+        guard let match = Self.sshCommandRegex.firstMatch(
+            in: ssh, range: NSRange(ssh.startIndex..., in: ssh)),
+            let userRange = Range(match.range(at: 1), in: ssh),
+            let hostRange = Range(match.range(at: 2), in: ssh)
+        else {
+            return "Couldn't parse \(ssh)"
+        }
+        let user = String(ssh[userRange])
+        let host = String(ssh[hostRange])
+        let port = match.range(at: 3).location != NSNotFound
+            ? String(ssh[Range(match.range(at: 3), in: ssh)!])
+            : nil
+        let alias = "ucloud-\(row.id)"
+        do {
+            try Self.upsertSSHHost(alias: alias, user: user, host: host, port: port)
+        } catch {
+            return "Couldn't update ~/.ssh/config: \(error.localizedDescription)"
+        }
+        guard let code = Self.locateCodeCLI() else {
+            return "VS Code not found — install it, or its “code” shell command"
+        }
+        do {
+            let task = Process()
+            task.executableURL = code
+            task.arguments = ["--remote", "ssh-remote+\(alias)"]
+            task.standardOutput = FileHandle.nullDevice
+            task.standardError = FileHandle.nullDevice
+            try task.run()
+        } catch {
+            return "Couldn't launch VS Code: \(error.localizedDescription)"
+        }
+        return nil
+    }
+
+    /// Rewrites the ucloud-monitor-managed Host block for `alias` in
+    /// ~/.ssh/config, leaving every other byte of the file as it was. The
+    /// block is delimited by `# ucloud-monitor: begin/end <alias>` comments
+    /// so the update is idempotent and trivially removable by hand.
+    private static func upsertSSHHost(alias: String, user: String, host: String, port: String?) throws {
+        let fm = FileManager.default
+        let sshDir = fm.homeDirectoryForCurrentUser.appendingPathComponent(".ssh", isDirectory: true)
+        let existed = fm.fileExists(atPath: sshDir.path)
+        try fm.createDirectory(at: sshDir, withIntermediateDirectories: true, attributes: existed ? nil : [.posixPermissions: 0o700])
+        let config = sshDir.appendingPathComponent("config")
+        let oldPermissions = ((try? fm.attributesOfItem(atPath: config.path))?[.posixPermissions] as? NSNumber)?.uint32Value
+
+        let portLine = port.map { "\n    Port \($0)" } ?? ""
+        let block = """
+        # ucloud-monitor: begin \(alias)
+        Host \(alias)
+            HostName \(host)
+            User \(user)\(portLine)
+        # end ucloud-monitor: \(alias)
+        """
+        var text = (try? String(contentsOf: config, encoding: .utf8)) ?? ""
+        let begin = "# ucloud-monitor: begin \(alias)"
+        let end = "# end ucloud-monitor: \(alias)"
+        if let beginRange = text.range(of: begin), let endRange = text.range(of: end),
+           beginRange.lowerBound < endRange.lowerBound {
+            text.replaceSubrange(beginRange.lowerBound...endRange.upperBound, with: block)
+        } else {
+            if !text.isEmpty && !text.hasSuffix("\n") { text += "\n" }
+            text += (text.isEmpty ? "" : "\n") + block + "\n"
+        }
+        try text.write(to: config, atomically: true, encoding: .utf8)
+        // An atomic write renames a fresh file over the old one, so the
+        // permissions must be re-applied: keep the existing ones, or start
+        // a new file at the 0600 ssh expects.
+        try fm.setAttributes(
+            [.posixPermissions: oldPermissions ?? 0o600],
+            ofItemAtPath: config.path)
+    }
+
+    /// The `code` CLI: PATH first, then the usual app bundles. Returns a
+    /// file URL to the executable, or nil when VS Code isn't installed.
+    private static func locateCodeCLI() -> URL? {
+        let fm = FileManager.default
+        var candidates: [String] = []
+        if let path = ProcessInfo.processInfo.environment["PATH"] {
+            candidates += path.split(separator: ":").map { $0 + "/code" }
+        }
+        candidates += [
+            "/usr/local/bin/code",
+            "/opt/homebrew/bin/code",
+            "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code",
+            NSHomeDirectory() + "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code",
+        ]
+        return candidates
+            .first { fm.isExecutableFile(atPath: $0) }
+            .map { URL(fileURLWithPath: $0) }
     }
 
     /// In-flight marker for the detail pane's "+ time" menu (one extension
