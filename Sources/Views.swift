@@ -93,11 +93,9 @@ struct PopoverView: View {
 
     var body: some View {
         ZStack {
-            // Liquid-glass base: a thicker system material (adapts to
-            // light/dark) with a faint cool/warm tint — thick enough that
-            // small dashboard text keeps its contrast over busy wallpapers.
-            Rectangle()
-                .fill(.thickMaterial)
+            // Translucency like SSHPortBar: no material blanket of our own —
+            // the NSPopover's system glass backdrop shows through, with only
+            // a faint cool/warm brand tint layered on top.
             LinearGradient(
                 colors: [Vibe.blue.opacity(0.08), Vibe.purple.opacity(0.04), Vibe.orange.opacity(0.04)],
                 startPoint: .topTrailing, endPoint: .bottomLeading)
@@ -121,12 +119,6 @@ struct PopoverView: View {
                         StatusSheet(model: model)
                     }
             }
-            RoundedRectangle(cornerRadius: 0)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.45), Color.white.opacity(0.08)],
-                        startPoint: .top, endPoint: .bottom),
-                    lineWidth: 0.8)
         }
         .frame(width: 530)
         .frame(maxHeight: 700)
@@ -466,6 +458,7 @@ private struct StatusSheet: View {
         }
         .padding(22)
         .frame(width: 390)
+        .presentationBackground(.thinMaterial)
     }
 
     private func eventList(_ title: String, _ events: [StatusEvent]) -> some View {
@@ -576,6 +569,7 @@ private struct SettingsSheet: View {
         }
         .padding(22)
         .frame(width: 340)
+        .presentationBackground(.thinMaterial)
     }
 }
 
