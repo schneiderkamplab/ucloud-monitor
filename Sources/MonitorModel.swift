@@ -156,6 +156,8 @@ final class MonitorModel: ObservableObject {
     private var loopTask: Task<Void, Never>?
     private var autoSelectAttempted = false
     private var defaultScopeApplied = false
+    /// Demo mode (`--demo`): the fabricated scope/filter is applied once.
+    private var demoScopeApplied = false
     private var vizStream: VizStream?
 
     // MARK: Job guard (auto-stop idle GPUs + finish notifications)
@@ -401,6 +403,11 @@ final class MonitorModel: ObservableObject {
     /// Starts/stops the `jobs.follow` stream so exactly one running job is
     /// followed — the selected one, else the first (own runs sort first).
     private func syncVizStream() {
+        // Demo mode: no WebSocket — the local generator fills the charts.
+        if DemoData.isActive {
+            syncDemoCharts()
+            return
+        }
         let runningIds = Set(jobs.filter { $0.isRunning }.map { $0.id })
 
         var desired = featuredJobId
@@ -661,10 +668,13 @@ final class MonitorModel: ObservableObject {
 
     func selectUser(_ filter: UserFilter) {
         userFilter = filter
-        switch filter {
-        case .all: UserDefaults.standard.set("", forKey: "userFilter")
-        case .onlyMe: UserDefaults.standard.set("@me", forKey: "userFilter")
-        case .user(let name): UserDefaults.standard.set(name, forKey: "userFilter")
+        // Demo mode never persists: the user's real filter stays untouched.
+        if !DemoData.isActive {
+            switch filter {
+            case .all: UserDefaults.standard.set("", forKey: "userFilter")
+            case .onlyMe: UserDefaults.standard.set("@me", forKey: "userFilter")
+            case .user(let name): UserDefaults.standard.set(name, forKey: "userFilter")
+            }
         }
         objectWillChange.send()
     }
@@ -686,6 +696,8 @@ final class MonitorModel: ObservableObject {
 
     private func applyProjectSelection(id: String?) {
         selectedProjectId = id
+        // Demo mode never persists: the user's real scope stays untouched.
+        guard !DemoData.isActive else { return }
         if let id = id {
             UserDefaults.standard.set(id, forKey: "selectedProjectId")
         } else {
@@ -727,6 +739,12 @@ final class MonitorModel: ObservableObject {
     }
 
     private func pollOnce(forceRefresh: Bool = false) async throws {
+        // Demo mode (`--demo`): serve the fabricated fixture set instead of
+        // the backend — same pipeline, zero network.
+        if DemoData.isActive {
+            applyDemoData()
+            return
+        }
         guard let config = ConfigStore.load(), let base = config.baseURL else {
             mlog("poll: no CLI config at ~/.config/ucloud/config.yaml")
             jobs = []
@@ -977,6 +995,7 @@ final class MonitorModel: ObservableObject {
     }
 
     func openWeb() {
+        guard !DemoData.isActive else { return }
         if let base = environmentURL, let url = URL(string: base + "/app/jobs") {
             WebOpener.open(url)
         }
@@ -1002,7 +1021,7 @@ final class MonitorModel: ObservableObject {
     /// next poll; failures surface as a notification carrying the
     /// provider's reason (quota, provider limits…).
     func extendJob(_ row: JobRow, hours: Int) async {
-        guard extendingJobId == nil, !needsRelogin else { return }
+        guard extendingJobId == nil, !needsRelogin, !DemoData.isActive else { return }
         guard let config = ConfigStore.load(), let base = config.baseURL,
               let refreshToken = config.refreshToken, !refreshToken.isEmpty else { return }
         extendingJobId = row.id
@@ -1033,6 +1052,119 @@ final class MonitorModel: ObservableObject {
                 title: "Could not extend \(row.title)",
                 body: "Adding \(hours) h failed — \(error.localizedDescription)")
         }
+    }
+}
+
+// MARK: - Demo mode (`--demo`)
+
+extension MonitorModel {
+    /// Serves the fabricated job set from `DemoData` through the same
+    /// pipeline as a real poll — rows, filter, sort, menu label, widget
+    /// snapshot — so demo mode exercises the exact UI users see. The poll
+    /// loop keeps running (the chart window slides, "updated n s ago"
+    /// ticks), but no network call is ever made.
+    private func applyDemoData() {
+        username = DemoData.username
+        // No real environment behind the demo, so every "open in browser"
+        // affordance stays inert instead of opening a dead URL.
+        environmentURL = nil
+        needsRelogin = false
+        lastError = nil
+        projects = DemoData.projects.map {
+            UCloudProject(id: $0.id, specification: ProjectSpecification(title: $0.title))
+        }
+
+        if !demoScopeApplied {
+            demoScopeApplied = true
+            // README framing: the "Everything" scope + "all" filter shows
+            // the whole fabricated fleet, in memory only.
+            selectedProjectId = Scope.allProjects.rawValue
+            if let forced = DemoData.forcedFilter {
+                if forced == "me" {
+                    userFilter = .onlyMe
+                } else if forced != "all" {
+                    userFilter = .user(forced)
+                } else {
+                    userFilter = .all
+                }
+            } else {
+                userFilter = .all
+            }
+        }
+        if let forced = DemoData.forcedSelection {
+            featuredJobId = forced
+        }
+
+        var rows: [JobRow] = []
+        let now = Date().timeIntervalSince1970 * 1000
+        for fixture in DemoData.jobs {
+            let job = DemoData.job(fixture, now: now)
+            var row = JobRow(
+                job: job,
+                utilization: nil,
+                utilizationUnsupported: false,
+                projectTitle: DemoData.projectTitle(fixture.projectId),
+                isMine: fixture.owner == DemoData.username)
+            if job.status?.state == "RUNNING" && (fixture.hoursLeft ?? 1) > 0 {
+                row.utilization = DemoData.utilization(fixture)
+                history[fixture.id] = DemoData.cpuHistory(for: fixture.id, now: now)
+            } else {
+                // Queued, or expired-but-still-listed: nothing reports
+                // utilization for those.
+                row.utilizationUnsupported = true
+            }
+            rows.append(row)
+        }
+
+        users = Array(Set(rows.compactMap { $0.owner })).sorted()
+        rows = rows.filter { matchesUserFilter($0, username: username) }
+        rows.sort { lhs, rhs in
+            if lhs.isMine != rhs.isMine { return lhs.isMine }
+            if lhs.isRunning != rhs.isRunning { return lhs.isRunning }
+            let l = lhs.job.status?.startedAt ?? 0
+            let r = rhs.job.status?.startedAt ?? 0
+            return l > r
+        }
+        jobs = rows
+        lastUpdated = Date()
+        updateMenuLabel()
+        syncVizStream()
+        publishWidgetSnapshot()
+    }
+
+    /// Demo stand-in for `syncVizStream`: picks the featured job with the
+    /// same rules, then fills the charts from the local generator instead
+    /// of opening a `jobs.follow` WebSocket.
+    private func syncDemoCharts() {
+        let runningIds = Set(jobs.filter { $0.isRunning }.map { $0.id })
+
+        var desired = featuredJobId
+        if desired == nil || !runningIds.contains(desired ?? "") {
+            desired = jobs.first { $0.isRunning }?.id
+            featuredJobId = desired
+        }
+
+        guard let jobId = desired, runningIds.contains(jobId),
+              jobs.contains(where: { $0.id == jobId }) else {
+            vizStream = nil
+            vizCharts = []
+            vizLabels = []
+            vizKv = [:]
+            vizConnected = false
+            publishWidgetSnapshot()
+            return
+        }
+
+        vizStream = nil
+        vizCharts = DemoData.charts(for: jobId, now: Date().timeIntervalSince1970 * 1000)
+        vizLabels = []
+        vizKv = [:]
+        vizConnected = true
+        if vizSelectedTab == nil || !vizCharts.contains(where: { $0.tab == vizSelectedTab }) {
+            vizSelectedTab = vizCharts.first?.tab
+        }
+        updateMenuLabel()
+        publishWidgetSnapshot()
     }
 }
 

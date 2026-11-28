@@ -6,6 +6,28 @@ utilization / GPU memory) that the UCloud web app shows on a job page — plus
 a real WidgetKit desktop/Notification-Center widget and a floating glass card.
 Stocks-style dashboard, liquid-glass surfaces.
 
+## Screenshots
+
+The menu-bar popover: live job list on the left (own runs on top), the
+featured job's telemetry on the right — tabbed Stocks-style chart, live
+stat grid, one-click SSH copy, and a "+ time" allocation extender:
+
+<img src="docs/screenshots/popover.png" width="560" alt="ucloud-monitor popover — job list and live utilization detail">
+
+The desktop widget. When the user filter is "all" it shows an overview of
+every running job across scopes; pick a user and it becomes a single job's
+deep dive with the same live charts:
+
+<p>
+  <img src="docs/screenshots/widget-overview.png" width="320" alt="Large widget in overview mode">
+  <img src="docs/screenshots/widget-detail.png" width="320" alt="Large widget in featured-job detail mode">
+</p>
+
+Both screenshots come straight from the real UI running with `--demo` — a
+built-in demo mode that serves a fabricated fleet of jobs, projects and
+telemetry (no network access, no real users), so the pictures show the app,
+not anyone's actual workloads.
+
 It is deliberately built on the same mechanisms as the UCloud platform
 (web client, provider integration, CLI):
 
@@ -98,6 +120,12 @@ from Peter's `cli-web-login` branch). The app re-reads
 `~/.config/ucloud/config.yaml` on every poll, so re-logging-in is picked up
 live without restarting the app.
 
+QA/demo flags: `--demo` runs the whole app — popover, widget, menu bar — on a
+fabricated fleet of jobs, projects and live telemetry, touching no network
+and persisting nothing (`--demo-filter=me|all|<name>` and
+`--demo-select=<job id>` preset the view); `--debug-popover` opens the
+popover by itself a few seconds after launch.
+
 ### Distributable .dmg
 
 ```bash
@@ -118,6 +146,9 @@ Without it the app still builds, but first-run sign-in is absent.
 - `Sources/ApiClient.swift` — refresh + bearer auth, `jobs.browse`, `projects.v2.browse`, `jobs.retrieveUtilization` (fallback)
 - `Sources/VizStream.swift` — `jobs.follow` WebSocket client + ucviz widget-packet parser (port of `JobViz/StreamProcessor.ts`)
 - `Sources/MonitorModel.swift` — polling loop, project/user scoping, featured-job stream lifecycle, own-runs-first sorting, snapshot publishing
+- `Sources/DemoData.swift` — `--demo` mode: a fabricated fleet of jobs,
+  projects and telemetry (no network, nothing persisted) for screenshots
+  and UI QA
 - `Sources/Views.swift` — the Stocks-style popover (list pane + chart + stat grid, adaptive glass)
 - `Sources/WidgetSnapshot.swift` — compact snapshot model + App-Group file store + shared compact-view helpers
 - `Widget/UCloudWidget.swift` — the WidgetKit extension (small/medium/large)
