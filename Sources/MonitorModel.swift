@@ -180,8 +180,9 @@ final class MonitorModel: ObservableObject {
     /// The user's jobs across every project — the widget's data set.
     private var widgetRows: [JobRow] = []
     private var lastWidgetSweep = Date.distantPast
-    /// Widget-size → job id, starred in the app ("small", "medium", "large").
-    private var widgetStars: [String: String] = [:]
+    /// The one starred job id — featured in EVERY widget size. nil when
+    /// nothing is starred.
+    private var widgetStarJobId: String?
     /// Widget-size → chart tab, last tapped in that widget's pills.
     private var widgetTabs: [String: String] = [:]
     /// Widget-size → Edit-Widget pin (job, project), as reported by the
@@ -193,44 +194,37 @@ final class MonitorModel: ObservableObject {
 
     static let widgetSizes = ["small", "medium", "large"]
 
-    /// Stars a job for a widget size (or clears that size's star when it is
-    /// already this job). ONE star in the whole list: starring — for any
-    /// size — clears every other star first, so exactly one job can show a
-    /// filled star at a time, and it serves one widget size. The size menu
-    /// on the star moves it between sizes; the checked size removes it.
-    /// Unlike the Edit-Widget sheet this is instant: the next snapshot push
-    /// carries it, no picker roundtrip involved.
-    func toggleWidgetStar(jobId: String, size: String) {
-        guard Self.widgetSizes.contains(size) else { return }
+    /// Stars a job as THE widget job — it becomes the featured job of every
+    /// widget size (each size keeps its own chart pick via its pills).
+    /// Clicking the starred job's star again clears it. Unlike the
+    /// Edit-Widget sheet this is instant: the next snapshot push carries it,
+    /// no picker roundtrip involved.
+    func toggleWidgetStar(jobId: String) {
         objectWillChange.send()
-        if widgetStars[size] == jobId {
-            widgetStars[size] = nil
+        if widgetStarJobId == jobId {
+            widgetStarJobId = nil
             if !DemoData.isActive {
-                UserDefaults.standard.removeObject(forKey: "widgetStar.\(size)")
+                UserDefaults.standard.removeObject(forKey: "widgetStar")
             }
         } else {
-            // The star moves: no other job (in any size) may keep a star.
-            for other in Self.widgetSizes where widgetStars[other] != nil {
-                widgetStars[other] = nil
-                if !DemoData.isActive {
-                    UserDefaults.standard.removeObject(forKey: "widgetStar.\(other)")
+            widgetStarJobId = jobId
+            if !DemoData.isActive {
+                UserDefaults.standard.set(jobId, forKey: "widgetStar")
+                // Retire the per-size keys of earlier builds — the star is
+                // global now.
+                for size in Self.widgetSizes {
+                    UserDefaults.standard.removeObject(forKey: "widgetStar.\(size)")
                 }
             }
-            widgetStars[size] = jobId
-            if !DemoData.isActive {
-                UserDefaults.standard.set(jobId, forKey: "widgetStar.\(size)")
-            }
         }
-        mlog("widget star: \(size) → \(jobId)")
+        mlog("widget star → \(jobId)")
         lastWidgetReload = .distantPast
         syncWidgetStreams()
         publishWidgetSnapshot()
     }
 
-    /// The one size this job is starred for, if any — for the row's star.
-    func widgetStarSizes(jobId: String) -> [String] {
-        Self.widgetSizes.filter { widgetStars[$0] == jobId }
-    }
+    /// Whether this job carries the one widget star.
+    func isWidgetStarred(jobId: String) -> Bool { widgetStarJobId == jobId }
 
     // MARK: Job guard (auto-stop idle jobs + finish notifications)
 
@@ -710,10 +704,11 @@ final class MonitorModel: ObservableObject {
         vizCharts.prefix(6).map { widgetChart($0) }
     }
 
-    /// The size's featured job as the app sees it: its star, else its
-    /// Edit-Widget pin — when that job still exists in the widget data set.
+    /// The size's featured job as the app sees it: THE starred job —
+    /// featured in every size — else its Edit-Widget pin, when that job
+    /// still exists in the widget data set.
     private func featuredForSize(_ size: String, in myRows: [JobRow]) -> String? {
-        if let star = widgetStars[size], myRows.contains(where: { $0.id == star }) { return star }
+        if let star = widgetStarJobId, myRows.contains(where: { $0.id == star }) { return star }
         if let pin = widgetPins[size]?.job, myRows.contains(where: { $0.id == pin }) { return pin }
         return nil
     }
@@ -785,7 +780,7 @@ final class MonitorModel: ObservableObject {
     /// RUNNING job has live charts (capped — three sizes' worth).
     private func syncWidgetStreams() {
         if DemoData.isActive { return }
-        var wanted: [String] = Self.widgetSizes.compactMap { widgetStars[$0] }
+        var wanted: [String] = widgetStarJobId.map { [$0] } ?? []
         wanted += Self.widgetSizes.compactMap { widgetPins[$0]?.job }
 
         var targets: [JobRow] = []
@@ -918,9 +913,7 @@ final class MonitorModel: ObservableObject {
             environment: environmentURL,
             username: username,
             featuredId: defaultFeatured,
-            featuredSmall: featuredForSize("small", in: myRows),
-            featuredMedium: featuredForSize("medium", in: myRows),
-            featuredLarge: featuredForSize("large", in: myRows),
+            featuredStar: featuredForSize("small", in: myRows),
             jobs: [],
             charts: defaultFeatured.flatMap { chartsByJob[$0] } ?? [],
             selectedTab: vizSelectedTab)
@@ -1082,10 +1075,17 @@ final class MonitorModel: ObservableObject {
                 self?.handleWidgetReport(projectId: project, jobId: job, size: size, tab: tab)
             }
         }
+        // The one widget star; earlier builds keyed it per widget size —
+        // the starred job now features in every size, so any one of those
+        // keys carries the migrating star.
+        if let star = UserDefaults.standard.string(forKey: "widgetStar") {
+            widgetStarJobId = star
+        } else {
+            widgetStarJobId = Self.widgetSizes
+                .compactMap { UserDefaults.standard.string(forKey: "widgetStar.\($0)") }
+                .first
+        }
         for size in Self.widgetSizes {
-            if let star = UserDefaults.standard.string(forKey: "widgetStar.\(size)") {
-                widgetStars[size] = star
-            }
             if let tab = UserDefaults.standard.string(forKey: "widgetTab.\(size)") {
                 widgetTabs[size] = tab
             }

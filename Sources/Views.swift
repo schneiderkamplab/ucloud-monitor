@@ -897,50 +897,33 @@ private struct UserMenu: View {
 
 // MARK: - List row (left pane)
 
-/// Star control: which widget size(s) show this job. Lives in the job rows
-/// and in the detail header. The choice is instant — the next snapshot push
-/// carries it and the widget reloads within seconds; no Edit-Widget sheet,
-/// no picker roundtrip.
-struct WidgetStarMenu: View {
+/// Star control: makes this job THE widget job — featured in every widget
+/// size. A plain toggle, no dropdown: filled orange when starred, dim hollow
+/// when not. Lives in the job rows and in the detail header. The choice is
+/// instant — the next snapshot push carries it and the widget reloads within
+/// seconds; no Edit-Widget sheet, no picker roundtrip.
+struct WidgetStarButton: View {
     @ObservedObject var model: MonitorModel
     let row: JobRow
     /// Rows use mini; the detail header's star sits next to a 16pt title
     /// and reads better at small.
     var controlSize: ControlSize = .mini
 
-    /// The one size this job holds (a job carries at most one star).
-    private var starredSize: String? { model.widgetStarSizes(jobId: row.id).first }
+    private var isStarred: Bool { model.isWidgetStarred(jobId: row.id) }
 
     var body: some View {
         if row.isMine {
-            Menu {
-                ForEach(MonitorModel.widgetSizes, id: \.self) { size in
-                    Button {
-                        model.toggleWidgetStar(jobId: row.id, size: size)
-                    } label: {
-                        HStack {
-                            Image(systemName: starredSize == size ? "checkmark" : "star")
-                                .font(.system(size: 9, weight: .semibold))
-                            Text("\(size.capitalized) widget")
-                        }
-                    }
-                }
+            Button {
+                model.toggleWidgetStar(jobId: row.id)
             } label: {
-                // NOTE: macOS Menu labels render bare images through the
-                // platform's own styling — .font and .foregroundStyle on the
-                // image are ignored (it comes out big and white). What DOES
-                // get through: .controlSize on the Menu (size) and .tint
-                // (color, opacity included). Verified by render test.
-                Image(systemName: starredSize == nil ? "star" : "star.fill")
+                Image(systemName: isStarred ? "star.fill" : "star")
                     .font(.system(size: 8.5, weight: .semibold))
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
+            .buttonStyle(.borderless)
             .controlSize(controlSize)
-            .tint(starredSize == nil ? Color.primary.opacity(0.38) : Vibe.orange)
-            .help(starredSize.map { "On the \($0) widget — click to move or remove it" }
-                  ?? "Star this job for a widget size (small/medium/large)")
+            .tint(isStarred ? Vibe.orange : Color.primary.opacity(0.38))
+            .help(isStarred ? "Shown in every widget — click to unstar"
+                  : "Show this job in the widgets (all sizes)")
         }
     }
 }
@@ -966,9 +949,9 @@ struct ListRowView: View {
                             .font(.system(size: 7.5, weight: .bold))
                             .foregroundStyle(.orange)
                     }
-                    // The star rides right after the job name — a job holds
-                    // at most one (it picks which widget size shows it).
-                    WidgetStarMenu(model: model, row: row)
+                    // The star rides right after the job name — the one
+                    // widget star; the starred job features in every size.
+                    WidgetStarButton(model: model, row: row)
                 }
                 Text(rowSubtitle)
                     .font(.system(size: 9.5))
@@ -1130,7 +1113,7 @@ struct JobDetailView: View {
                         .font(.system(size: 16, weight: .bold))
                         .lineLimit(1)
                         .truncationMode(.tail)
-                    WidgetStarMenu(model: model, row: row, controlSize: .small)
+                    WidgetStarButton(model: model, row: row, controlSize: .small)
                 }
                 .help(row.title)
                 // Center-aligned, not baseline: the extend icon is image-only

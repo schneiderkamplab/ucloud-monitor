@@ -16,12 +16,9 @@ struct WidgetSnapshot: Codable {
     var username: String?
     /// The job the user picked (widget tap or popover selection), if any.
     var featuredId: String?
-    /// Per-size featured jobs, starred in the app (keyed by widget size).
-    /// A star means "this job in that widget" and beats every other
-    /// featured rule for that family; nil sizes follow the app's selection.
-    var featuredSmall: String?
-    var featuredMedium: String?
-    var featuredLarge: String?
+    /// The starred job, featured in EVERY widget size — the star is global.
+    /// Beats every other featured rule; nil when nothing is starred.
+    var featuredStar: String?
     /// Live charts per job (every job the app streams for the widgets' sake:
     /// the popover's selection and each starred/pinned job). A widget looks
     /// up its featured job here; `charts` remains the default featured

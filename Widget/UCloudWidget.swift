@@ -68,10 +68,10 @@ struct SnapshotProvider: AppIntentTimelineProvider {
 
     /// Narrows the snapshot to what THIS widget shows. Each widget family
     /// (small/medium/large) resolves independently:
-    ///   featured job  = what the app resolved for this size (its star or
-    ///                   this size's reported pin), else a just-chosen pin
-    ///                   (the app hasn't echoed it yet), else the app's
-    ///                   selection;
+    ///   featured job  = the starred job (the star is global — every size
+    ///                   shows it), else this size's reported pin, else a
+    ///                   just-chosen pin (the app hasn't echoed it yet),
+    ///                   else the app's selection;
     ///   chart tab     = the tab last tapped in this size's pills, else the
     ///                   app's selected tab;
     ///   charts        = the featured job's live charts (the app streams
@@ -90,13 +90,7 @@ struct SnapshotProvider: AppIntentTimelineProvider {
         }
 
         let defaultFeatured = snapshot.featuredId
-        let starred: String?
-        switch family {
-        case .systemSmall: starred = snapshot.featuredSmall
-        case .systemMedium: starred = snapshot.featuredMedium
-        case .systemLarge: starred = snapshot.featuredLarge
-        default: starred = nil
-        }
+        let starred = snapshot.featuredStar
         let sizeTab: String?
         switch family {
         case .systemSmall: sizeTab = snapshot.selectedTabSmall
