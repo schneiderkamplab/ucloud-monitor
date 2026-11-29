@@ -78,12 +78,13 @@ detection works on production even though `retrieveUtilization` does not.
   **your** jobs — the featured job's live chart plus the other running ones —
   styled after the stock Notification-Centre widgets (glass, big hero number,
   colored-dot rows, mini plot). The app decides what each size shows: click
-  the **star** on a job row (or the ★ in the job detail) and that job becomes
-  **the** widget job — featured in every size, with its own live telemetry
-  stream so its charts are really that job's. In the widget itself the chart
-  pills (CPU, memory, network, …) are tappable and each size remembers its
-  own chart — no app activation, the tap travels over the same loopback
-  channel and the widget re-renders within seconds.
+  the **star** on any job row (yours or a colleague's — or the ★ in the job
+  detail) and that job becomes **the** widget job — featured in every size,
+  with its own live telemetry stream so its charts are really that job's.
+  In the widget itself the chart pills (CPU, memory, network, …) are
+  tappable and each size remembers its own chart — no app activation, the
+  tap travels over the same loopback channel and the widget re-renders
+  within seconds.
   As a fallback, long-press → **Edit Widget** pins a project/job per
   instance (the pickers list **your** jobs across all projects and every
   project you are in, independent of the app's popover scope). Unconfigured

@@ -912,19 +912,17 @@ struct WidgetStarButton: View {
     private var isStarred: Bool { model.isWidgetStarred(jobId: row.id) }
 
     var body: some View {
-        if row.isMine {
-            Button {
-                model.toggleWidgetStar(jobId: row.id)
-            } label: {
-                Image(systemName: isStarred ? "star.fill" : "star")
-                    .font(.system(size: 8.5, weight: .semibold))
-            }
-            .buttonStyle(.borderless)
-            .controlSize(controlSize)
-            .tint(isStarred ? Vibe.orange : Color.primary.opacity(0.38))
-            .help(isStarred ? "Shown in every widget — click to unstar"
-                  : "Show this job in the widgets (all sizes)")
+        Button {
+            model.toggleWidgetStar(jobId: row.id)
+        } label: {
+            Image(systemName: isStarred ? "star.fill" : "star")
+                .font(.system(size: 8.5, weight: .semibold))
         }
+        .buttonStyle(.borderless)
+        .controlSize(controlSize)
+        .tint(isStarred ? Vibe.orange : Color.primary.opacity(0.38))
+        .help(isStarred ? "Shown in every widget — click to unstar"
+              : "Show this job in the widgets (all sizes)")
     }
 }
 

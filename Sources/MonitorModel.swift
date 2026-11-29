@@ -705,11 +705,11 @@ final class MonitorModel: ObservableObject {
     }
 
     /// The size's featured job as the app sees it: THE starred job —
-    /// featured in every size — else its Edit-Widget pin, when that job
-    /// still exists in the widget data set.
-    private func featuredForSize(_ size: String, in myRows: [JobRow]) -> String? {
-        if let star = widgetStarJobId, myRows.contains(where: { $0.id == star }) { return star }
-        if let pin = widgetPins[size]?.job, myRows.contains(where: { $0.id == pin }) { return pin }
+    /// featured in every size, any owner — else its Edit-Widget pin, when
+    /// that job still exists in the widget data set.
+    private func featuredForSize(_ size: String, in pool: [JobRow]) -> String? {
+        if let star = widgetStarJobId, pool.contains(where: { $0.id == star }) { return star }
+        if let pin = widgetPins[size]?.job, pool.contains(where: { $0.id == pin }) { return pin }
         return nil
     }
 
@@ -890,12 +890,22 @@ final class MonitorModel: ObservableObject {
     }
 
     private func publishWidgetSnapshot() {
-        // The widgets are glanceables for MY jobs, configured from the app:
-        // a star per widget size picks the featured job (with its own
-        // telemetry stream), and everything else follows the app's
-        // selection. Their data set is the user's jobs across ALL projects —
-        // never the popover's project scope or people filter.
-        let myRows = (DemoData.isActive || widgetRows.isEmpty ? jobs : widgetRows).filter { $0.isMine }
+        // The widgets are glanceables configured from the app: the starred
+        // job — anyone visible, not necessarily the user's own — is the
+        // featured job of every size (with its own telemetry stream), and
+        // the user's own jobs fill the rest of the list. Their data set is
+        // all jobs across ALL projects — never the popover's project scope
+        // or people filter.
+        let base = DemoData.isActive || widgetRows.isEmpty ? jobs : widgetRows
+        let myRows = base.filter { $0.isMine }
+        // A starred job that isn't the user's rides along next to their
+        // own — the widget must be able to resolve it.
+        let pool: [JobRow]
+        if let star = widgetStarJobId, let row = base.first(where: { $0.id == star }), !row.isMine {
+            pool = myRows + [row]
+        } else {
+            pool = myRows
+        }
         let defaultFeatured: String? = myRows.contains(where: { $0.id == featuredJobId }) ? featuredJobId : nil
 
         // Live charts per streamed job — the popover's selection plus every
@@ -913,7 +923,7 @@ final class MonitorModel: ObservableObject {
             environment: environmentURL,
             username: username,
             featuredId: defaultFeatured,
-            featuredStar: featuredForSize("small", in: myRows),
+            featuredStar: featuredForSize("small", in: pool),
             jobs: [],
             charts: defaultFeatured.flatMap { chartsByJob[$0] } ?? [],
             selectedTab: vizSelectedTab)
@@ -922,7 +932,7 @@ final class MonitorModel: ObservableObject {
         snapshot.selectedTabMedium = widgetTabs["medium"]
         snapshot.selectedTabLarge = widgetTabs["large"]
 
-        for row in myRows {
+        for row in pool {
             var job = WidgetJobSnapshot(
                 id: row.id,
                 title: row.title,
