@@ -751,7 +751,8 @@ struct WidgetStarMenu: View {
     @ObservedObject var model: MonitorModel
     let row: JobRow
 
-    private var starredSizes: [String] { model.widgetStarSizes(jobId: row.id) }
+    /// The one size this job holds (a job carries at most one star).
+    private var starredSize: String? { model.widgetStarSizes(jobId: row.id).first }
 
     var body: some View {
         if row.isMine {
@@ -761,21 +762,22 @@ struct WidgetStarMenu: View {
                         model.toggleWidgetStar(jobId: row.id, size: size)
                     } label: {
                         HStack {
-                            Image(systemName: starredSizes.contains(size) ? "checkmark" : "star")
+                            Image(systemName: starredSize == size ? "checkmark" : "star")
                                 .font(.system(size: 9, weight: .semibold))
                             Text("\(size.capitalized) widget")
                         }
                     }
                 }
             } label: {
-                Image(systemName: starredSizes.isEmpty ? "star" : "star.fill")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(starredSizes.isEmpty ? Color.primary.opacity(0.38) : Vibe.orange)
+                Image(systemName: starredSize == nil ? "star" : "star.fill")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(starredSize == nil ? Color.primary.opacity(0.35) : Vibe.orange)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help("Choose which widget size (small/medium/large) shows this job")
+            .help(starredSize.map { "On the \($0) widget — click to move or remove it" }
+                  ?? "Star this job for a widget size (small/medium/large)")
         }
     }
 }
@@ -801,6 +803,9 @@ struct ListRowView: View {
                             .font(.system(size: 7.5, weight: .bold))
                             .foregroundStyle(.orange)
                     }
+                    // The star rides right after the job name — a job holds
+                    // at most one (it picks which widget size shows it).
+                    WidgetStarMenu(model: model, row: row)
                 }
                 Text(rowSubtitle)
                     .font(.system(size: 9.5))
@@ -817,7 +822,6 @@ struct ListRowView: View {
                     .foregroundStyle(Color.primary.opacity(0.62))
                     .lineLimit(1)
             }
-            WidgetStarMenu(model: model, row: row)
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 8)
@@ -957,12 +961,16 @@ struct JobDetailView: View {
                 // Title on its own line — it always gets the full pane width,
                 // so long names never squeeze the state/time/open metadata
                 // into truncation (the single-line variant did exactly that).
-                Text(row.title)
-                    .font(.system(size: 16, weight: .bold))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .help(row.title)
-                // Center-aligned, not baseline: the star menu is icon-only
+                // The star sits right after the job name.
+                HStack(spacing: 6) {
+                    Text(row.title)
+                        .font(.system(size: 16, weight: .bold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    WidgetStarMenu(model: model, row: row)
+                }
+                .help(row.title)
+                // Center-aligned, not baseline: the extend icon is image-only
                 // and an image's baseline is its bottom edge — baseline
                 // alignment made it sit visibly low next to the text chips.
                 HStack(alignment: .center, spacing: 8) {
@@ -979,7 +987,6 @@ struct JobDetailView: View {
                         timeLeftChip(row)
                     }
                     extendMenu(row)
-                    WidgetStarMenu(model: model, row: row)
                     if let feedback = model.extendFeedback, feedback.jobId == row.id {
                         HStack(spacing: 3) {
                             Image(systemName: "checkmark")

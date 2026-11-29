@@ -194,8 +194,11 @@ final class MonitorModel: ObservableObject {
     static let widgetSizes = ["small", "medium", "large"]
 
     /// Stars a job for a widget size (or clears that size's star when it is
-    /// already this job). Unlike the Edit-Widget sheet this is instant: the
-    /// next snapshot push carries it, no picker roundtrip involved.
+    /// already this job). A job holds at most ONE star: starring it for
+    /// another size moves the star there — with the star sitting inline
+    /// after the job name there is room for just one. Unlike the
+    /// Edit-Widget sheet this is instant: the next snapshot push carries
+    /// it, no picker roundtrip involved.
     func toggleWidgetStar(jobId: String, size: String) {
         guard Self.widgetSizes.contains(size) else { return }
         if widgetStars[size] == jobId {
@@ -204,6 +207,13 @@ final class MonitorModel: ObservableObject {
                 UserDefaults.standard.removeObject(forKey: "widgetStar.\(size)")
             }
         } else {
+            // The star moves: this job gives up any other size it held.
+            for other in Self.widgetSizes where other != size && widgetStars[other] == jobId {
+                widgetStars[other] = nil
+                if !DemoData.isActive {
+                    UserDefaults.standard.removeObject(forKey: "widgetStar.\(other)")
+                }
+            }
             widgetStars[size] = jobId
             if !DemoData.isActive {
                 UserDefaults.standard.set(jobId, forKey: "widgetStar.\(size)")
@@ -215,7 +225,7 @@ final class MonitorModel: ObservableObject {
         publishWidgetSnapshot()
     }
 
-    /// Which sizes currently feature this job — for the row's star badge.
+    /// The one size this job is starred for, if any — for the row's star.
     func widgetStarSizes(jobId: String) -> [String] {
         Self.widgetSizes.filter { widgetStars[$0] == jobId }
     }
