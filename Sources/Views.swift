@@ -627,10 +627,7 @@ private struct SettingsPane: View {
                             Text("Open UCloud links in")
                                 .font(.system(size: 11.5))
                             Spacer()
-                            PillPicker(
-                                choices: [("System", "system")] + browsers.map { ($0.name, $0.id) },
-                                selection: $model.preferredBrowser
-                            )
+                            BrowserMenu(model: model, browsers: browsers)
                         }
                         caption(browserCaption)
                     }
@@ -701,6 +698,68 @@ private struct SettingsPane: View {
             .font(.system(size: 10.5))
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// The browser dropdown for the settings' Web browser card — System default
+/// first (macOS picks), then every browser the system knows, checkmark on
+/// the chosen one. Same quiet-menu look as the header's scope menu.
+private struct BrowserMenu: View {
+    @ObservedObject var model: MonitorModel
+    let browsers: [(name: String, id: String)]
+
+    private var isSystem: Bool { model.preferredBrowser == "system" }
+
+    /// What the closed menu reads — the chosen browser's name, or a hint
+    /// when that browser has been uninstalled since it was picked.
+    private var currentName: String {
+        if isSystem { return "System default" }
+        return browsers.first(where: { $0.id == model.preferredBrowser })?.name
+            ?? "Unavailable browser"
+    }
+
+    var body: some View {
+        Menu {
+            Button {
+                model.preferredBrowser = "system"
+            } label: {
+                HStack {
+                    Image(systemName: isSystem ? "checkmark" : "globe")
+                        .font(.system(size: 9, weight: .semibold))
+                    Text("System default")
+                }
+            }
+            if !browsers.isEmpty {
+                Divider()
+                ForEach(browsers, id: \.id) { browser in
+                    Button {
+                        model.preferredBrowser = browser.id
+                    } label: {
+                        HStack {
+                            Image(systemName: model.preferredBrowser == browser.id ? "checkmark" : "globe")
+                                .font(.system(size: 9, weight: .semibold))
+                            Text(browser.name)
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "globe")
+                    .font(.system(size: 9.5, weight: .medium))
+                Text(currentName)
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 7, weight: .semibold))
+                    .foregroundStyle(Color.primary.opacity(0.55))
+            }
+            .foregroundStyle(Color.primary.opacity(0.72))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
     }
 }
 
