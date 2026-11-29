@@ -540,6 +540,61 @@ private struct SettingsPane: View {
     /// Idle-minute choices for the auto-stop rules — 0 is the explicit Off.
     static let minuteChoices = [5, 10, 15, 30, 60]
 
+    /// Browsers the system knows for http(s) — (display name, bundle id),
+    /// discovered on appear so freshly installed browsers show up.
+    @State private var browsers: [(name: String, id: String)] = []
+    @State private var systemDefaultName = ""
+
+    /// The caption under the browser picker — says what the system default
+    /// currently is and that a missing browser falls back to it.
+    private var browserCaption: String {
+        var text = "Applies to Open UCloud, a job's open ↗ and the status page. "
+        if model.preferredBrowser != "system" {
+            text += "Falls back to the system default"
+        } else {
+            text += "macOS decides — the system default"
+        }
+        if !systemDefaultName.isEmpty {
+            text += " is \(systemDefaultName)"
+        }
+        text += model.preferredBrowser != "system" ? " if it isn't installed." : "."
+        // Why the choice exists at all: UCloud's web app has quirks in
+        // Safari, which is why this app used to always prefer Chrome.
+        text += " UCloud's web app misbehaves in Safari — Chrome is the known-good pick."
+        return text
+    }
+
+    /// App display name for a browser's app URL (nil when the bundle can't
+    /// be read — filtered out by the caller).
+    private static func browserName(_ appURL: URL) -> String? {
+        guard let bundle = Bundle(url: appURL) else { return nil }
+        return (bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+            ?? (bundle.object(forInfoDictionaryKey: "CFBundleName") as? String)
+            ?? appURL.deletingPathExtension().lastPathComponent
+    }
+
+    private func loadBrowsers() {
+        let workspace = NSWorkspace.shared
+        guard let https = URL(string: "https://ucloud.dk") else { return }
+        var seen = Set<String>()
+        var found: [(name: String, id: String)] = []
+        for appURL in workspace.urlsForApplications(toOpen: https) {
+            guard let name = Self.browserName(appURL),
+                  let bundle = Bundle(url: appURL),
+                  let id = bundle.bundleIdentifier,
+                  id != Bundle.main.bundleIdentifier,
+                  !seen.contains(id) else { continue }
+            seen.insert(id)
+            found.append((name, id))
+        }
+        browsers = found.sorted {
+            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
+        if let defaultURL = workspace.urlForApplication(toOpen: https) {
+            systemDefaultName = Self.browserName(defaultURL) ?? ""
+        }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -566,6 +621,21 @@ private struct SettingsPane: View {
                     }
                 }
 
+                settingsCard("Web browser") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Open UCloud links in")
+                                .font(.system(size: 11.5))
+                            Spacer()
+                            PillPicker(
+                                choices: [("System", "system")] + browsers.map { ($0.name, $0.id) },
+                                selection: $model.preferredBrowser
+                            )
+                        }
+                        caption(browserCaption)
+                    }
+                }
+
                 settingsCard("Refresh cadence") {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
@@ -587,6 +657,7 @@ private struct SettingsPane: View {
             .padding(.vertical, 16)
         }
         .frame(maxWidth: .infinity)
+        .onAppear { loadBrowsers() }
     }
 
     /// A titled, softly filled group — the card look the detail pane's
@@ -750,6 +821,9 @@ private struct UserMenu: View {
 struct WidgetStarMenu: View {
     @ObservedObject var model: MonitorModel
     let row: JobRow
+    /// Rows use mini; the detail header's star sits next to a 16pt title
+    /// and reads better at small.
+    var controlSize: ControlSize = .mini
 
     /// The one size this job holds (a job carries at most one star).
     private var starredSize: String? { model.widgetStarSizes(jobId: row.id).first }
@@ -769,13 +843,19 @@ struct WidgetStarMenu: View {
                     }
                 }
             } label: {
+                // NOTE: macOS Menu labels render bare images through the
+                // platform's own styling — .font and .foregroundStyle on the
+                // image are ignored (it comes out big and white). What DOES
+                // get through: .controlSize on the Menu (size) and .tint
+                // (color, opacity included). Verified by render test.
                 Image(systemName: starredSize == nil ? "star" : "star.fill")
                     .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(starredSize == nil ? Color.primary.opacity(0.35) : Vibe.orange)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
+            .controlSize(controlSize)
+            .tint(starredSize == nil ? Color.primary.opacity(0.38) : Vibe.orange)
             .help(starredSize.map { "On the \($0) widget — click to move or remove it" }
                   ?? "Star this job for a widget size (small/medium/large)")
         }
@@ -967,7 +1047,7 @@ struct JobDetailView: View {
                         .font(.system(size: 16, weight: .bold))
                         .lineLimit(1)
                         .truncationMode(.tail)
-                    WidgetStarMenu(model: model, row: row)
+                    WidgetStarMenu(model: model, row: row, controlSize: .small)
                 }
                 .help(row.title)
                 // Center-aligned, not baseline: the extend icon is image-only

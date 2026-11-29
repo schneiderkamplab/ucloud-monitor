@@ -194,21 +194,23 @@ final class MonitorModel: ObservableObject {
     static let widgetSizes = ["small", "medium", "large"]
 
     /// Stars a job for a widget size (or clears that size's star when it is
-    /// already this job). A job holds at most ONE star: starring it for
-    /// another size moves the star there — with the star sitting inline
-    /// after the job name there is room for just one. Unlike the
-    /// Edit-Widget sheet this is instant: the next snapshot push carries
-    /// it, no picker roundtrip involved.
+    /// already this job). ONE star in the whole list: starring — for any
+    /// size — clears every other star first, so exactly one job can show a
+    /// filled star at a time, and it serves one widget size. The size menu
+    /// on the star moves it between sizes; the checked size removes it.
+    /// Unlike the Edit-Widget sheet this is instant: the next snapshot push
+    /// carries it, no picker roundtrip involved.
     func toggleWidgetStar(jobId: String, size: String) {
         guard Self.widgetSizes.contains(size) else { return }
+        objectWillChange.send()
         if widgetStars[size] == jobId {
             widgetStars[size] = nil
             if !DemoData.isActive {
                 UserDefaults.standard.removeObject(forKey: "widgetStar.\(size)")
             }
         } else {
-            // The star moves: this job gives up any other size it held.
-            for other in Self.widgetSizes where other != size && widgetStars[other] == jobId {
+            // The star moves: no other job (in any size) may keep a star.
+            for other in Self.widgetSizes where widgetStars[other] != nil {
                 widgetStars[other] = nil
                 if !DemoData.isActive {
                     UserDefaults.standard.removeObject(forKey: "widgetStar.\(other)")
@@ -288,6 +290,17 @@ final class MonitorModel: ObservableObject {
             objectWillChange.send()
             UserDefaults.standard.set(newValue, forKey: "jobNotifications")
             if newValue { Notifier.ensureAuthorization() }
+        }
+    }
+
+    /// Which browser opens UCloud links — "system" (let macOS pick, the
+    /// default) or the bundle id of a browser chosen in settings. Read
+    /// directly by WebOpener so every open path honors it.
+    var preferredBrowser: String {
+        get { UserDefaults.standard.string(forKey: "preferredBrowser") ?? "system" }
+        set {
+            objectWillChange.send()
+            UserDefaults.standard.set(newValue, forKey: "preferredBrowser")
         }
     }
 
@@ -1852,24 +1865,20 @@ extension MonitorModel {
     }
 }
 
-/// Opens UCloud links in Chrome/Chromium when installed — the UCloud web app
-/// misbehaves in Safari — without changing the user's system default browser.
+/// Opens UCloud links in the browser chosen in settings. "system" (the
+/// default) leaves the choice to macOS; a chosen bundle id opens the link
+/// in that browser without changing the system default. A browser that was
+/// uninstalled since it was chosen falls back to the system default.
 enum WebOpener {
-    private static let preferredBundleIds = [
-        "com.google.Chrome",
-        "org.chromium.Chromium",
-        "com.google.Chrome.canary",
-    ]
-
     static func open(_ url: URL) {
         let workspace = NSWorkspace.shared
-        for bundleId in preferredBundleIds {
-            if let appURL = workspace.urlForApplication(withBundleIdentifier: bundleId) {
-                let configuration = NSWorkspace.OpenConfiguration()
-                configuration.activates = true
-                workspace.open([url], withApplicationAt: appURL, configuration: configuration)
-                return
-            }
+        let preferred = UserDefaults.standard.string(forKey: "preferredBrowser") ?? "system"
+        if preferred != "system",
+           let appURL = workspace.urlForApplication(withBundleIdentifier: preferred) {
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.activates = true
+            workspace.open([url], withApplicationAt: appURL, configuration: configuration)
+            return
         }
         workspace.open(url)
     }

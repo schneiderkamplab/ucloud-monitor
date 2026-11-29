@@ -506,11 +506,14 @@ struct WidgetChartBlock: View {
 
     /// Interactive first (AppIntent → the app, no activation), deep-link
     /// fallback when the family — and thus this widget's size — is unknown.
+    /// .plain is REQUIRED: WidgetKit's default button style wraps intent
+    /// buttons in a filled accent-color capsule, drowning the pill look.
     private func pillChoice(_ chart: WidgetChartSnapshot, isActive: Bool,
                             @ViewBuilder label: () -> some View) -> some View {
         Group {
             if let intent = tapIntent(for: chart.tab) {
                 Button(intent: intent) { label() }
+                    .buttonStyle(.plain)
                     .accessibilityLabel(chart.tab)
             } else {
                 Link(destination: tabURL(chart.tab)) { label() }

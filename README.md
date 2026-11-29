@@ -34,7 +34,9 @@ not anyone's actual workloads.
 
 The popover footer carries a live pill for status.cloud.sdu.dk; the gear opens
 Settings as a page inside the popover (back with the header chevron), and the
-full status overview opens as a sheet from it:
+full status overview opens as a sheet from it. Settings cover auto-stop rules,
+finish notifications, refresh cadence and which browser opens UCloud links
+(system default, or a specific one — the pickers list what's installed):
 
 <p>
   <img src="docs/screenshots/settings.png" width="330" alt="Settings page inside the popover — auto-stop rules per machine type, finish notifications, refresh cadence">
