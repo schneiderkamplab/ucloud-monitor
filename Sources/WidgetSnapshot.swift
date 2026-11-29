@@ -276,11 +276,18 @@ enum SnapshotStore {
     /// query params; the host applies per widget size. Fire-and-forget: the
     /// app pushes a fresh snapshot and the next reload picks it up.
     static func reportConfig(projectId: String?, jobId: String?, size: String?, tab: String?) async {
+        // Chart tab names contain spaces ("GPU memory") — percent-encode
+        // every value, or URL(string:) returns nil and the report silently
+        // never happens.
+        func encode(_ value: String) -> String {
+            value.addingPercentEncoding(
+                withAllowedCharacters: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))) ?? value
+        }
         var parts: [String] = []
-        if let size, !size.isEmpty { parts.append("size=\(size)") }
-        if let projectId, !projectId.isEmpty { parts.append("project=\(projectId)") }
-        if let jobId, !jobId.isEmpty { parts.append("job=\(jobId)") }
-        if let tab, !tab.isEmpty { parts.append("tab=\(tab)") }
+        if let size, !size.isEmpty { parts.append("size=\(encode(size))") }
+        if let projectId, !projectId.isEmpty { parts.append("project=\(encode(projectId))") }
+        if let jobId, !jobId.isEmpty { parts.append("job=\(encode(jobId))") }
+        if let tab, !tab.isEmpty { parts.append("tab=\(encode(tab))") }
         guard !parts.isEmpty else { return }
         let query = parts.joined(separator: "&")
         for port in serverPorts {

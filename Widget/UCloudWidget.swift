@@ -408,8 +408,10 @@ struct WidgetChartBlock: View {
     var body: some View {
         if let chart = active, chart.current.contains(where: { $0 != nil }) {
             VStack(alignment: .leading, spacing: 7) {
+                // Pills on every size — the medium widget selects its chart
+                // by tapping them just like the large one does.
+                tabs
                 if !compact {
-                    tabs
                     liveValue(chart)
                 }
                 plot(chart)
@@ -437,34 +439,135 @@ struct WidgetChartBlock: View {
         return SelectChartTabIntent(tab: tab, size: size)
     }
 
-    // Natural-width pills in one tidy row — no uniform grid slots.
+    // Natural-width pills. Order of preference: one tight row (five charts
+    // squeeze to ~282pt, which fits the large widget), else wrapped three
+    // per row — a single row at normal size truncates the last pill into an
+    // invisible sliver (that is how VRAM became unselectable). The medium's
+    // chart column is only ~160pt wide, so its pills are icon-only there.
     private var tabs: some View {
-        HStack(spacing: 5) {
-            ForEach(charts, id: \.tab) { chart in
-                let isActive = chart.tab == (selectedTab ?? charts.first?.tab)
-                Group {
-                    if let intent = tapIntent(for: chart.tab) {
-                        Button(intent: intent) { pill(chart, isActive: isActive) }
-                    } else {
-                        Link(destination: tabURL(chart.tab)) { pill(chart, isActive: isActive) }
+        Group {
+            if compact {
+                HStack(spacing: 4) {
+                    ForEach(charts, id: \.tab) { chart in
+                        pillChoice(chart, isActive: chart.tab == activeTab) {
+                            iconPill(chart, isActive: chart.tab == activeTab)
+                        }
+                    }
+                }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    // 1: the classic labeled pills (four charts fit).
+                    HStack(spacing: 5) {
+                        ForEach(charts, id: \.tab) { chart in
+                            pillChoice(chart, isActive: chart.tab == activeTab) {
+                                pill(chart, isActive: chart.tab == activeTab, tight: false)
+                            }
+                        }
+                    }
+                    // 2: tight labeled pills (five charts measure ~300pt).
+                    HStack(spacing: 3) {
+                        ForEach(charts, id: \.tab) { chart in
+                            pillChoice(chart, isActive: chart.tab == activeTab) {
+                                pill(chart, isActive: chart.tab == activeTab, tight: true)
+                            }
+                        }
+                    }
+                    // 3: icon pills, label only on the active one.
+                    HStack(spacing: 4) {
+                        ForEach(charts, id: \.tab) { chart in
+                            pillChoice(chart, isActive: chart.tab == activeTab) {
+                                activeLabelPill(chart, isActive: chart.tab == activeTab)
+                            }
+                        }
+                    }
+                    // 4: wrapped three per row, normal size.
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(wrappedRows.indices, id: \.self) { row in
+                            HStack(spacing: 5) {
+                                ForEach(wrappedRows[row], id: \.tab) { chart in
+                                    pillChoice(chart, isActive: chart.tab == activeTab) {
+                                        pill(chart, isActive: chart.tab == activeTab, tight: false)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
     }
 
-    private func pill(_ chart: WidgetChartSnapshot, isActive: Bool) -> some View {
+    private var activeTab: String? { selectedTab ?? charts.first?.tab }
+
+    /// Charts chunked three per row for the wrapped fallback.
+    private var wrappedRows: [[WidgetChartSnapshot]] {
+        stride(from: 0, to: charts.count, by: 3).map { Array(charts[$0..<min($0 + 3, charts.count)]) }
+    }
+
+    /// Interactive first (AppIntent → the app, no activation), deep-link
+    /// fallback when the family — and thus this widget's size — is unknown.
+    private func pillChoice(_ chart: WidgetChartSnapshot, isActive: Bool,
+                            @ViewBuilder label: () -> some View) -> some View {
+        Group {
+            if let intent = tapIntent(for: chart.tab) {
+                Button(intent: intent) { label() }
+                    .accessibilityLabel(chart.tab)
+            } else {
+                Link(destination: tabURL(chart.tab)) { label() }
+            }
+        }
+    }
+
+    private func iconPill(_ chart: WidgetChartSnapshot, isActive: Bool) -> some View {
+        Image(systemName: tabSymbol(chart.tab))
+            .font(.system(size: 8, weight: .medium))
+            .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(0.62))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3.5)
+            .background(
+                Capsule().fill(
+                    isActive
+                        ? accent(chart.tab).opacity(0.26)
+                        : Color.primary.opacity(0.07))
+            )
+    }
+
+    /// Icon pill with the chart's name only on the active one — the
+    /// all-labels row doesn't always measure as fitting, and this reads
+    /// fine: the highlighted, named pill is the chart being shown.
+    private func activeLabelPill(_ chart: WidgetChartSnapshot, isActive: Bool) -> some View {
         HStack(spacing: 3.5) {
             Image(systemName: tabSymbol(chart.tab))
                 .font(.system(size: 8, weight: .medium))
-            Text(shortTab(chart.tab))
-                .font(.system(size: 9.5, weight: isActive ? .semibold : .medium))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+            if isActive {
+                Text(shortTab(chart.tab))
+                    .font(.system(size: 9, weight: .semibold))
+                    .fixedSize()
+            }
         }
         .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(0.62))
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 6)
         .padding(.vertical, 3.5)
+        .background(
+            Capsule().fill(
+                isActive
+                    ? accent(chart.tab).opacity(0.26)
+                    : Color.primary.opacity(0.07))
+        )
+    }
+
+    private func pill(_ chart: WidgetChartSnapshot, isActive: Bool, tight: Bool) -> some View {
+        HStack(spacing: 3.5) {
+            Image(systemName: tabSymbol(chart.tab))
+                .font(.system(size: tight ? 7.5 : 8, weight: .medium))
+            Text(shortTab(chart.tab))
+                .font(.system(size: tight ? 8.5 : 9.5, weight: isActive ? .semibold : .medium))
+                .lineLimit(1)
+                .fixedSize()
+        }
+        .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(0.62))
+        .padding(.horizontal, tight ? 5 : 8)
+        .padding(.vertical, tight ? 3 : 3.5)
         .background(
             Capsule().fill(
                 isActive
@@ -646,7 +749,9 @@ private func accent(_ tab: String) -> Color {
 
 private func tabSymbol(_ tab: String) -> String {
     let lower = tab.lowercased()
-    if lower.contains("gpu memory") { return "memorychip" }
+    // VRAM must not share Memory's chip icon — in the medium's icon-only
+    // pill row the two would be indistinguishable.
+    if lower.contains("gpu memory") { return "externaldrive.fill" }
     if lower.contains("gpu") { return "desktopcomputer" }
     if lower.contains("cpu") { return "cpu" }
     if lower.contains("memory") { return "memorychip" }

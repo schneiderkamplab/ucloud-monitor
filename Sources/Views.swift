@@ -750,8 +750,6 @@ private struct UserMenu: View {
 struct WidgetStarMenu: View {
     @ObservedObject var model: MonitorModel
     let row: JobRow
-    /// Detail-header mode: shows a "widget" label next to the star.
-    var withLabel = false
 
     private var starredSizes: [String] { model.widgetStarSizes(jobId: row.id) }
 
@@ -770,15 +768,9 @@ struct WidgetStarMenu: View {
                     }
                 }
             } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: starredSizes.isEmpty ? "star" : "star.fill")
-                        .font(.system(size: withLabel ? 7.5 : 9, weight: .semibold))
-                    if withLabel {
-                        Text("widget")
-                            .font(.system(size: 10, weight: .medium))
-                    }
-                }
-                .foregroundStyle(starredSizes.isEmpty ? Color.primary.opacity(0.4) : Vibe.orange)
+                Image(systemName: starredSizes.isEmpty ? "star" : "star.fill")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(starredSizes.isEmpty ? Color.primary.opacity(0.38) : Vibe.orange)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
@@ -970,7 +962,10 @@ struct JobDetailView: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .help(row.title)
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                // Center-aligned, not baseline: the star menu is icon-only
+                // and an image's baseline is its bottom edge — baseline
+                // alignment made it sit visibly low next to the text chips.
+                HStack(alignment: .center, spacing: 8) {
                     if isJobExpired(row.job.status?.expiresAt) {
                         // Expired-but-still-listed: lead with the fact, not
                         // the stale green state.
@@ -984,7 +979,7 @@ struct JobDetailView: View {
                         timeLeftChip(row)
                     }
                     extendMenu(row)
-                    WidgetStarMenu(model: model, row: row, withLabel: true)
+                    WidgetStarMenu(model: model, row: row)
                     if let feedback = model.extendFeedback, feedback.jobId == row.id {
                         HStack(spacing: 3) {
                             Image(systemName: "checkmark")
