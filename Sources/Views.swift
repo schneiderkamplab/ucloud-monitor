@@ -545,10 +545,11 @@ private struct SettingsPane: View {
     @State private var browsers: [(name: String, id: String)] = []
     @State private var systemDefaultName = ""
 
-    /// The caption under the browser picker — says what the system default
-    /// currently is and that a missing browser falls back to it.
+    /// The caption under the browser picker — the setting governs every
+    /// link the app opens, says what the system default currently is, and
+    /// that a missing browser falls back to it.
     private var browserCaption: String {
-        var text = "Applies to Open UCloud, a job's open ↗ and the status page. "
+        var text = "Applies to every link the app opens. "
         if model.preferredBrowser != "system" {
             text += "Falls back to the system default"
         } else {
@@ -648,7 +649,7 @@ private struct SettingsPane: View {
                 settingsCard("Web browser") {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text("Open UCloud links in")
+                            Text("Open links in")
                                 .font(.system(size: 11.5))
                             Spacer()
                             BrowserMenu(model: model, browsers: browsers)
