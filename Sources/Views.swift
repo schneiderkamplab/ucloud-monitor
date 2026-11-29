@@ -573,6 +573,29 @@ private struct SettingsPane: View {
             ?? appURL.deletingPathExtension().lastPathComponent
     }
 
+    /// Bundle ids of real web browsers. urlsForApplications(toOpen:)
+    /// returns EVERY app registered as an http(s) handler — terminals
+    /// (iTerm2) and automation builds (Chrome for Testing) included — so
+    /// the menu is filtered to actual browsers. Add ids here for new
+    /// browsers; discovery still supplies name and menu presence.
+    private static let knownBrowserBundleIds: Set<String> = [
+        "com.apple.Safari",
+        "com.apple.SafariTechnologyPreview",
+        "com.google.Chrome",
+        "com.google.Chrome.canary",
+        "org.chromium.Chromium",
+        "com.microsoft.edgemac",
+        "org.mozilla.firefox",
+        "org.mozilla.firefoxdeveloperedition",
+        "org.mozilla.nightly",
+        "com.brave.Browser",
+        "com.operasoftware.Opera",
+        "com.vivaldi.Vivaldi",
+        "company.thebrowser.Browser",          // Arc
+        "com.duckduckgo.macos",
+        "com.kagi.Orion",
+    ]
+
     private func loadBrowsers() {
         let workspace = NSWorkspace.shared
         guard let https = URL(string: "https://ucloud.dk") else { return }
@@ -583,6 +606,7 @@ private struct SettingsPane: View {
                   let bundle = Bundle(url: appURL),
                   let id = bundle.bundleIdentifier,
                   id != Bundle.main.bundleIdentifier,
+                  Self.knownBrowserBundleIds.contains(id),
                   !seen.contains(id) else { continue }
             seen.insert(id)
             found.append((name, id))
