@@ -59,6 +59,22 @@ struct WidgetSnapshot: Codable {
             ?? jobs.first { $0.state == "RUNNING" }
             ?? jobs.first
     }
+
+    /// A copy with every job's expiry label and expired flag PRE-RENDERED
+    /// at `date` — one call per timeline entry. The widget's body then
+    /// stays a pure function of its entry: no clock reads, so WidgetKit's
+    /// state archive converges and the appex sleeps between reloads.
+    func stampingExpiry(at date: Date) -> WidgetSnapshot {
+        var copy = self
+        let now = date.timeIntervalSince1970 * 1000
+        copy.jobs = jobs.map { job in
+            var job = job
+            job.expiresLeft = timeLeft(job.expiresAt, now: now)
+            job.isExpired = isJobExpired(job.expiresAt, now: now)
+            return job
+        }
+        return copy
+    }
 }
 
 /// Tap-through URL: opening it selects the job in the host app.
@@ -134,6 +150,14 @@ struct WidgetJobSnapshot: Codable {
     /// The job's project id — lets the Edit-Widget project filter match
     /// reliably even when two projects share a title.
     var projectId: String?
+
+    // Expiry, PRE-RENDERED by the provider per timeline entry (never
+    // computed in a view body): a widget body that reads the clock makes
+    // WidgetKit's state archive (renderUntilStable) never converge — the
+    // appex then spins at 99% CPU and macOS flags the app as "Using
+    // Significant Energy".
+    var expiresLeft: String?
+    var isExpired: Bool?
 }
 
 /// One entry in the Edit-Widget pickers (project or job).
@@ -333,9 +357,9 @@ func percentText(_ value: Double?) -> String {
     return value >= 10 ? String(format: "%.0f%%", value) : String(format: "%.1f%%", value)
 }
 
-func timeLeft(_ expiresAt: Double?) -> String? {
+func timeLeft(_ expiresAt: Double?, now: Double) -> String? {
     guard let expiresAt = expiresAt, expiresAt > 0 else { return nil }
-    let remaining = expiresAt - Date().timeIntervalSince1970 * 1000
+    let remaining = expiresAt - now
     if remaining <= 0 { return "expired" }
     let hours = Int(remaining / 3_600_000)
     let minutes = Int(remaining / 60_000) % 60
@@ -344,12 +368,22 @@ func timeLeft(_ expiresAt: Double?) -> String? {
     return String(format: "%dm", max(0, minutes))
 }
 
+/// The app-facing variant — evaluated NOW. Widget views must use the
+/// per-entry stamped labels instead (see WidgetJobSnapshot.expiresLeft).
+func timeLeft(_ expiresAt: Double?) -> String? {
+    timeLeft(expiresAt, now: Date().timeIntervalSince1970 * 1000)
+}
+
 /// A job whose expiry has passed while the backend still lists it as
 /// RUNNING (the provider hasn't reaped it yet). Presented as a red
 /// "expired" everywhere instead of a green running state.
-func isJobExpired(_ expiresAt: Double?) -> Bool {
+func isJobExpired(_ expiresAt: Double?, now: Double) -> Bool {
     guard let expiresAt = expiresAt, expiresAt > 0 else { return false }
-    return expiresAt - Date().timeIntervalSince1970 * 1000 <= 0
+    return expiresAt - now <= 0
+}
+
+func isJobExpired(_ expiresAt: Double?) -> Bool {
+    isJobExpired(expiresAt, now: Date().timeIntervalSince1970 * 1000)
 }
 
 func memoryPair(_ job: WidgetJobSnapshot) -> String? {

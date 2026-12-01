@@ -11,33 +11,43 @@ struct SnapshotEntry: TimelineEntry {
 
 struct SnapshotProvider: AppIntentTimelineProvider {
     func placeholder(in context: Context) -> SnapshotEntry {
-        SnapshotEntry(date: Date(), snapshot: SnapshotStore.load() ?? sample)
+        SnapshotEntry(date: Date(), snapshot: (SnapshotStore.load() ?? sample).stampingExpiry(at: Date()))
     }
 
     func snapshot(for configuration: WidgetContentIntent, in context: Context) async -> SnapshotEntry {
         await Self.reportPinIfNeeded(configuration, family: context.family)
-        return SnapshotEntry(date: Date(), snapshot: Self.applying(configuration, family: context.family, to: SnapshotStore.load()) ?? sample)
+        let snapshot = Self.applying(configuration, family: context.family, to: SnapshotStore.load()) ?? sample
+        return SnapshotEntry(date: Date(), snapshot: snapshot.stampingExpiry(at: Date()))
     }
 
     func timeline(for configuration: WidgetContentIntent, in context: Context) async -> Timeline<SnapshotEntry> {
         // The host app pushes fresh snapshots and calls reloadTimelines —
-        // those are the budget-limited updates. The extra minute-spaced
-        // entries ride on top for free: WidgetKit swaps timeline entries
-        // locally without spending budget, which keeps the countdown chips
-        // ("2h 14m left") and the expired flag ticking between reloads.
+        // those are the budget-limited updates. Minute-spaced entries were
+        // once used to tick the countdown chips between reloads for free —
+        // but every entry is a full interactive render (~120 ms with the
+        // AppIntent pills), and the app nudges WidgetKit every few seconds,
+        // so 41 entries made the appex burn a full CPU core nonstop
+        // ("Using Significant Energy"). ONE entry per timeline now; the
+        // expiry labels come stamped from the app (seconds fresh), so the
+        // chips don't need local ticking.
+        // Each entry carries its OWN pre-rendered expiry labels
+        // (stampingExpiry) — the body must not read the clock, or the
+        // state archive's renderUntilStable never converges and the
+        // appex spins at 99% CPU ("Using Significant Energy").
         // The pin report first (only when this size's pin changed): the app
         // streams the pinned job's own telemetry, and the next reload
         // carries its charts.
         await Self.reportPinIfNeeded(configuration, family: context.family)
         let snapshot = Self.applying(configuration, family: context.family, to: SnapshotStore.load())
         let start = Date()
-        let span = 40
-        let entries = (0...span).map { step in
-            SnapshotEntry(date: start.addingTimeInterval(Double(step) * 60), snapshot: snapshot)
+        let span = 0
+        let entries = (0...span).map { step -> SnapshotEntry in
+            let date = start.addingTimeInterval(Double(step) * 60)
+            return SnapshotEntry(date: date, snapshot: snapshot?.stampingExpiry(at: date))
         }
         // Safety net when the app is not running (it can't fetch anyway —
         // entries would only get staler).
-        return Timeline(entries: entries, policy: .after(start.addingTimeInterval(Double(span + 1) * 60)))
+        return Timeline(entries: entries, policy: .after(start.addingTimeInterval(60)))
     }
 
     /// Reports this size's Edit-Widget pin to the app — but only when it
@@ -308,17 +318,17 @@ struct SmallWidgetView: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(isJobExpired(job.expiresAt) ? Color.red : stateColor(job.state))
+                        .fill(job.isExpired == true ? Color.red : stateColor(job.state))
                         .frame(width: 6, height: 6)
                     Text(job.title)
                         .font(.system(size: 11.5, weight: .semibold))
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Spacer(minLength: 2)
-                    if let left = timeLeft(job.expiresAt) {
+                    if let left = job.expiresLeft {
                         Text(left)
-                            .font(.system(size: 8.5, weight: isJobExpired(job.expiresAt) ? .semibold : .regular))
-                            .foregroundStyle(isJobExpired(job.expiresAt) ? Color.red : Color.secondary)
+                            .font(.system(size: 8.5, weight: job.isExpired == true ? .semibold : .regular))
+                            .foregroundStyle(job.isExpired == true ? Color.red : Color.secondary)
                             .lineLimit(1)
                     }
                 }
@@ -373,7 +383,11 @@ struct BigMetric: View {
                 .font(.system(size: 24, weight: .bold, design: .rounded))
                 .foregroundStyle(color)
                 .lineLimit(1)
-                .minimumScaleFactor(0.5)
+                // .fixedSize instead of .minimumScaleFactor — a scaling
+                // hero value inside a widget body feeds WidgetKit's state
+                // archive a different result per pass and the appex spins
+                // at 99% CPU ("Using Significant Energy").
+                .fixedSize()
             Text(label.uppercased())
                 .font(.system(size: 8, weight: .semibold))
                 .tracking(1.0)
@@ -502,13 +516,17 @@ struct WidgetChartBlock: View {
     /// fallback when the family — and thus this widget's size — is unknown.
     /// .plain is REQUIRED: WidgetKit's default button style wraps intent
     /// buttons in a filled accent-color capsule, drowning the pill look.
+    ///
+    /// NO .accessibilityLabel here — even a plain-string one makes
+    /// WidgetKit's state archive (renderUntilStable) never converge and the
+    /// appex spins at 99% CPU ("Using Significant Energy"). The pill's own
+    /// Text/SF-symbol content carries the accessibility name.
     private func pillChoice(_ chart: WidgetChartSnapshot, isActive: Bool,
                             @ViewBuilder label: () -> some View) -> some View {
         Group {
             if let intent = tapIntent(for: chart.tab) {
                 Button(intent: intent) { label() }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(chart.tab)
             } else {
                 Link(destination: tabURL(chart.tab)) { label() }
             }
@@ -585,7 +603,7 @@ struct WidgetChartBlock: View {
                             .font(.system(size: 15, weight: .bold, design: .rounded))
                             .foregroundStyle(seriesColor(chart.tab, index))
                             .lineLimit(1)
-                            .minimumScaleFactor(0.6)
+                            .fixedSize()
                         if index < chart.names.count {
                             Text(verbatim: shortSeriesLabel(chart.names[index]))
                                 .font(.system(size: 8.5))
@@ -835,17 +853,17 @@ struct MediumWidgetView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 5) {
                         Circle()
-                            .fill(isJobExpired(job.expiresAt) ? Color.red : stateColor(job.state))
+                            .fill(job.isExpired == true ? Color.red : stateColor(job.state))
                             .frame(width: 6, height: 6)
                         Text(job.title)
                             .font(.system(size: 12, weight: .semibold))
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        if let left = timeLeft(job.expiresAt) {
+                        if let left = job.expiresLeft {
                             Text(left)
-                                .font(.system(size: 8.5, weight: isJobExpired(job.expiresAt) ? .semibold : .regular))
-                                .foregroundStyle(isJobExpired(job.expiresAt) ? Color.red : Color.secondary)
+                                .font(.system(size: 8.5, weight: job.isExpired == true ? .semibold : .regular))
+                                .foregroundStyle(job.isExpired == true ? Color.red : Color.secondary)
                                 .lineLimit(1)
                         }
                     }
@@ -887,7 +905,7 @@ struct MediumWidgetView: View {
                     ForEach(Array(others), id: \.id) { other in
                         HStack(spacing: 5) {
                             Circle()
-                                .fill(isJobExpired(other.expiresAt) ? Color.red : stateColor(other.state))
+                                .fill(other.isExpired == true ? Color.red : stateColor(other.state))
                                 .frame(width: 5, height: 5)
                             Text(other.title)
                                 .font(.system(size: 10, weight: .medium))
@@ -928,17 +946,17 @@ struct LargeWidgetView: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(isJobExpired(job.expiresAt) ? Color.red : stateColor(job.state))
+                        .fill(job.isExpired == true ? Color.red : stateColor(job.state))
                         .frame(width: 7, height: 7)
                     Text(job.title)
                         .font(.system(size: 14, weight: .semibold))
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if let left = timeLeft(job.expiresAt) {
+                    if let left = job.expiresLeft {
                         Text(left)
-                            .font(.system(size: 9, weight: isJobExpired(job.expiresAt) ? .semibold : .regular))
-                            .foregroundStyle(isJobExpired(job.expiresAt) ? Color.red : Color.primary.opacity(0.62))
+                            .font(.system(size: 9, weight: job.isExpired == true ? .semibold : .regular))
+                            .foregroundStyle(job.isExpired == true ? Color.red : Color.primary.opacity(0.62))
                             .lineLimit(1)
                     }
                 }
@@ -1000,7 +1018,7 @@ struct LargeWidgetView: View {
                     ForEach(Array(others), id: \.id) { other in
                         HStack(spacing: 5) {
                             Circle()
-                                .fill(isJobExpired(other.expiresAt) ? Color.red : stateColor(other.state))
+                                .fill(other.isExpired == true ? Color.red : stateColor(other.state))
                                 .frame(width: 5, height: 5)
                             Text(other.title)
                                 .font(.system(size: 10.5, weight: .medium))
