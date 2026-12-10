@@ -1459,8 +1459,11 @@ struct StocksChartView: View {
         chart.data.map { Array($0.suffix(200)) }
     }
 
+    /// The live per-series values. A wrapping flow, not an HStack — an
+    /// 8-GPU job's eight chips crushed into unreadable slivers in the
+    /// fixed-width popover, here they just wrap onto a second row.
     private var headerValues: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
+        FlowLayout(spacing: 12, lineSpacing: 3) {
             ForEach(Array(chart.series.enumerated()), id: \.offset) { index, series in
                 HStack(spacing: 4) {
                     Circle()
@@ -1478,7 +1481,6 @@ struct StocksChartView: View {
                         .help(series.name)
                 }
             }
-            Spacer()
         }
     }
 

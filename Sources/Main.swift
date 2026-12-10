@@ -67,6 +67,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if ProcessInfo.processInfo.arguments.contains("--debug-status") {
             model.debugOpenSheet = "status"
         }
+        // QA hook: preselect the popover's chart tab (vizSelectedTab is
+        // in-memory only, so a relaunch would otherwise always show the
+        // first tab — this pins e.g. the 8-series GPU tab for screenshots).
+        // Applied twice: the stream's tab-validity check nils the value
+        // until the job's charts have arrived, so a late re-apply sticks.
+        if let tab = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--debug-tab=") })?.dropFirst("--debug-tab=".count) {
+            let value = String(tab)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.model.vizSelectedTab = value }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.model.vizSelectedTab = value }
+        }
         popover.contentSize = NSSize(width: 530, height: 520)
         popover.contentViewController = NSHostingController(rootView: PopoverView(model: model))
 

@@ -591,10 +591,31 @@ struct WidgetChartBlock: View {
         )
     }
 
+    /// The live per-series value chips. With many series (an 8-GPU job)
+    /// the full row is far wider than the widget — an overflowing HStack
+    /// widens the whole chart block, so every row centers and clips off
+    /// both edges ("the widget fails totally"). The row is therefore
+    /// offered in shrinking tiers and ViewThatFits picks the first that
+    /// fits the widget: every series, the first three plus a count chip,
+    /// the first two, then just one.
     private func liveValue(_ chart: WidgetChartSnapshot) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            ForEach(Array(chart.current.enumerated()), id: \.offset) { index, value in
-                if let value = value {
+        ViewThatFits(in: .horizontal) {
+            valueRow(chart, cap: nil)
+            valueRow(chart, cap: 3)
+            valueRow(chart, cap: 2)
+            valueRow(chart, cap: 1)
+        }
+    }
+
+    private func valueRow(_ chart: WidgetChartSnapshot, cap: Int?) -> some View {
+        let shown = chart.current.enumerated()
+            .filter { $0.element != nil }
+            .map(\.offset)
+        let picked = Array(shown.prefix(cap ?? .max))
+        let hidden = shown.count - picked.count
+        return HStack(alignment: .firstTextBaseline, spacing: 10) {
+            ForEach(picked, id: \.self) { index in
+                if let value = chart.current[index] {
                     HStack(spacing: 3.5) {
                         Circle()
                             .fill(seriesColor(chart.tab, index))
@@ -612,6 +633,11 @@ struct WidgetChartBlock: View {
                         }
                     }
                 }
+            }
+            if hidden > 0 {
+                Text(verbatim: "+\(hidden)")
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Color.primary.opacity(0.45))
             }
             Spacer(minLength: 0)
         }
